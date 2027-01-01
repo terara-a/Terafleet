@@ -7,3 +7,13 @@ dist/
 .env.*
 !.env.example
 *.log
+
+# Terraform / deployment
+.terraform/
+*.tfstate*
+*.tfvars
+*.tfvars.json
+*.tfplan
+crash*.log
+/wrangler.production.json
+/worker-secrets.json

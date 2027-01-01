@@ -1,0 +1,6 @@
+account_id     = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+zone_id        = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+hostname       = "admin.example.test"
+team_domain    = "example.cloudflareaccess.com"
+admin_email    = "admin@example.test"
+publish_domain = false
