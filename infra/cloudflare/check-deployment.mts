@@ -24,7 +24,11 @@ export async function checkDeployment(origin: string, enabled: boolean, attempts
       if (body.runtime !== 'cloudflare-workers' || body.rsaSha256 !== true) continue;
       path = '/admin';
       const admin = await get(path);
-      if (admin.status === 401) return 'workers.dev で /health の 200 と未認証の /admin の 401 を確認しました。';
+      if (admin.status !== 401) continue;
+      path = '/admin/terafleet.apk';
+      const apk = await get(path);
+      await apk.body?.cancel();
+      if (apk.status === 401) return 'workers.dev で /health の 200 と未認証の /admin、APK の 401 を確認しました。';
     } catch {
       // 接続失敗や不正な JSON も再試行する。
     }

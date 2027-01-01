@@ -1,4 +1,5 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
 async function prepare() {
   const config = JSON.parse(readFileSync('wrangler.jsonc', 'utf8'));
@@ -9,7 +10,7 @@ async function prepare() {
     .every(v => typeof v === 'string' && v.trim())) throw new Error();
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(oidc.OIDC_CLIENT_ID) || oidc.OIDC_CLIENT_ID.startsWith('dcr_') ||
       typeof oidc.OIDC_ADMIN_SUB !== 'string' || oidc.OIDC_ADMIN_SUB.trim() !== oidc.OIDC_ADMIN_SUB) throw new Error();
-  if (config.workers_dev !== false || config.preview_urls !== false ||
+  if ('assets' in config || config.workers_dev !== false || config.preview_urls !== false ||
       config.observability.enabled !== false || 'routes' in config || 'route' in config ||
       config.name !== input.worker_name || db.database_name !== input.database_name ||
       config.d1_databases.length !== 1 || db.binding !== 'SETUP_DB' ||
@@ -40,6 +41,19 @@ async function prepare() {
       config.workers_dev = true;
     }
   }
+  const version = process.env.DPC_VERSION;
+  if (version) {
+    if (!/^\d+(?:\.\d+)* \(\d+\)$/.test(version)) throw new Error();
+    const apk = readFileSync('dist/terafleet.apk');
+    if (!apk.length || apk.length > 25 * 1024 * 1024) throw new Error();
+    // dist には Worker の出力もあるため、新規ディレクトリに APK だけを配置する。
+    const directory = 'dist/dpc-assets';
+    mkdirSync(directory);
+    mkdirSync(directory + '/admin');
+    writeFileSync(directory + '/admin/terafleet.apk', apk);
+    config.assets = { directory, binding: 'ASSETS', run_worker_first: true };
+    config.vars = { DPC: { version, size: apk.length, sha256: createHash('sha256').update(apk).digest('hex') } };
+  }
   config.services = [{ binding: 'TERALAND', service: 'teraland' }];
   config.account_id = input.account_id;
   db.database_id = input.database_id;
@@ -60,6 +74,6 @@ try {
   await prepare();
 } catch {
   // JSONのパースエラーには入力の一部が含まれ得る。
-  console.error('配置設定、workers.dev の登録と読み取り権限、OIDC の認証情報、出力ファイルの有無を確認してください。');
+  console.error('配置設定、workers.dev の登録と読み取り権限、OIDC の認証情報、APK と出力ファイルの有無を確認してください。');
   process.exitCode = 1;
 }

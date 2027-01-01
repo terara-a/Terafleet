@@ -185,3 +185,32 @@ test('initial setup shows only safe failure stages and never retries externally'
     assert.equal(f.count(), 0);
   }
 });
+
+test('only a current admin session can download the fixed APK asset', async t => {
+  const f = await fixture(t);
+  const path = '/admin/terafleet.apk';
+  const id = await session(f);
+  assert.equal((await f.send(path, id)).status, 404);
+  assert.doesNotMatch(await (await f.send('/admin', id)).text(), /href=".*\.apk"/);
+  const fetch = t.mock.fn(async url => {
+    assert.equal(url, origin + path);
+    return new Response('apk', { headers: { 'cache-control': 'public' } });
+  });
+  f.env.ASSETS = { fetch };
+  f.env.DPC = { version: '0.1 (2001)', size: 3, sha256: 'a'.repeat(64) };
+  assert.equal((await f.send(path)).status, 401);
+  assert.equal((await f.send(path, id, 'POST')).status, 405);
+  assert.equal((await f.send('/admin/other.apk', id)).status, 404);
+  const html = await (await f.send('/admin', id)).text();
+  for (const value of [path, '0.1 (2001)', '3 バイト', 'a'.repeat(64), 'かばんマーク']) assert.ok(html.includes(value));
+  assert.equal(fetch.mock.callCount(), 0);
+  const res = await f.send(path + '?ignored', id);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('content-type'), 'application/vnd.android.package-archive');
+  assert.equal(res.headers.get('content-disposition'), 'attachment; filename="terafleet.apk"');
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+  assert.equal(await res.text(), 'apk');
+  f.advance(3600000);
+  assert.equal((await f.send(path, id)).status, 401);
+  assert.equal(fetch.mock.callCount(), 1);
+});

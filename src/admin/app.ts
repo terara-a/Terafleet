@@ -1,5 +1,19 @@
 import { authorize, clearLogin, finishLogin, issueSession, logout, startLogin, type LoginStage, type AdminIdentity, type AuthEnv } from './oidc.ts';
-export type AdminEnv = AuthEnv;
+export type AdminEnv = AuthEnv & {
+  ASSETS?: Fetcher;
+  DPC?: { version: string; size: number; sha256: string };
+};
+
+const apkPath = '/admin/terafleet.apk';
+
+function downloadPanel(env: AdminEnv): string {
+  const apk = env.DPC;
+  if (!env.ASSETS || !apk) return '<p>現在、署名済み APK は配布していません。</p>';
+  return `<section><h3>Terafleet DPC ・ Android 11 以上</h3>
+    <p>バージョン ${apk.version} ・ ${apk.size.toLocaleString('ja-JP')} バイト</p>
+    <p>SHA-256<br><code>${apk.sha256}</code></p>
+    <p><a class="primary" href="${apkPath}" download>署名済み APK をダウンロード</a></p></section>`;
+}
 
 interface Dependencies {
   authorize?: (request: Request, env: AdminEnv) => Promise<AdminIdentity>;
@@ -117,6 +131,16 @@ export function createAdminApp(deps: Dependencies = {}) {
         }
         return message('Unauthorized', 401);
       }
+      if (url.pathname === apkPath) {
+        if (request.method !== 'GET') return message('Method not allowed', 405);
+        if (!env.ASSETS || !env.DPC) return message('Not found', 404);
+        const asset = await env.ASSETS.fetch(new URL(apkPath, expectedOrigin).href);
+        if (asset.status !== 200) return message('APK を取得できません。', 503);
+        const h = headers();
+        h.set('Content-Type', 'application/vnd.android.package-archive');
+        h.set('Content-Disposition', 'attachment; filename="terafleet.apk"');
+        return new Response(asset.body, { headers: h });
+      }
       const db = env.SETUP_DB;
       const sub = identity.sub;
       const logoutForm = '<form method="post" action="/auth/logout"><button class="secondary">ログアウト</button></form>';
@@ -133,8 +157,15 @@ export function createAdminApp(deps: Dependencies = {}) {
             ${profile.reported_at ? new Date(profile.reported_at).toISOString() : ''}</p></section>
             <form method="post" action="/admin/policy"><input type="hidden" name="version" value="${profile.version}">
             <button>制限を${profile.blocked ? '解除' : '有効にする'}</button></form>
-            <p>仕事用アプリで同期すると反映されます。失効後も端末の設定は残ります。先に制限を解除して同期してください。</p>${revoke}`
-          : `<p>仕事用の Terafleet アプリに登録コードを入力してください。</p>
+            <p>仕事用アプリで同期すると反映されます。失効後も端末の設定は残ります。先に制限を解除して同期してください。</p>${revoke}${downloadPanel(env)}`
+          : `<h3>1. 個人用の領域にインストール</h3>
+            <p>バックアップを確認し、仕事用プロファイルや他の管理がある端末では中止してください。</p>
+            ${downloadPanel(env)}
+            <p>ダウンロードした APK を開きます。「不明なアプリのインストール」を求められた場合は使用中のブラウザーに限り一時的に許可し、インストール後に許可を戻してください。</p>
+            <h3>2. 仕事用プロファイルを作成</h3>
+            <p>個人用の Terafleet を開き「Android の設定に進む」を押します。仕事用プロファイルの追加に同意してください。初期化や端末全体の管理を求められたら中止してください。</p>
+            <h3>3. 端末を登録</h3>
+            <p>かばんマーク付きの Terafleet で接続先を確認し、この画面に戻ってコードを発行します。</p>
             ${pending ? '<p>登録待ちです。再発行すると前のコードは無効になります。</p>' + revoke : ''}
             <form method="post" action="/admin/code"><button>登録コードを発行</button></form>`}
           <p><a href="/admin">状態を更新</a></p>${logoutForm}`);
@@ -146,7 +177,8 @@ export function createAdminApp(deps: Dependencies = {}) {
           ON CONFLICT(admin_sub) DO UPDATE SET code_hash=excluded.code_hash, expires_at=excluded.expires_at
           WHERE device_hash IS NULL`).bind(sub, await hash(code), now() + 600_000).run();
         if (!issued.meta.changes) return message('登録済みです。', 409);
-        return page(`<h2>登録コード</h2><code>${code}</code><p>10 分間、1 回限り有効です。共有・保存しないでください。</p><a href="/admin">管理画面へ戻る</a>`);
+        return page(`<h2>登録コード</h2><code>${code}</code><p>10 分間、1 回限り有効です。共有・保存しないでください。</p>
+          <p>かばんマーク付きの Terafleet にコードを入力して「登録・同期」を押し、管理画面で「登録済み」と「適用済み」を確認してください。次回からはコード欄を空にして同期します。</p><a href="/admin">管理画面へ戻る</a>`);
       }
       if (request.method === 'POST' && url.pathname === '/admin/policy') {
         const version = (await readForm(request))?.get('version');

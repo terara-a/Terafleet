@@ -36,9 +36,9 @@ function fixture(t) {
 
 test('admin is protected, GET is read-only and device API ignores browser sessions', async t => {
   const { env, send, sqlite } = fixture(t);
-  for (const path of ['/admin', '/admin/code', '/admin/policy', '/admin/revoke']) {
+  for (const path of ['/admin', '/admin/terafleet.apk', '/admin/code', '/admin/policy', '/admin/revoke']) {
     const req = new Request(env.ADMIN_ORIGIN + path, {
-      method: path === '/admin' ? 'GET' : 'POST', headers: { Origin: env.ADMIN_ORIGIN },
+      method: path === '/admin' || path.endsWith('.apk') ? 'GET' : 'POST', headers: { Origin: env.ADMIN_ORIGIN },
     });
     assert.equal((await worker.fetch(req, env)).status, 401);
   }

@@ -119,18 +119,52 @@ terraform -chdir=infra/cloudflare output -raw deployment | gh secret set CLOUDFL
 
 ## 独自 DPC のビルドと登録
 
-Linux、JDK 17、zip、Android SDK Platform 35 と Build Tools 35.0.0 を用意し、ANDROID_HOME は SDK ルートに設定します。以下はリポジトリ直下から実行します。初回だけ署名鍵を生成し、鍵とパスワードは安全に保管します。更新には同じ鍵と増加した versionCode を使います。
+### マージ前の署名準備
+
+初回だけ、信頼できる端末で JDK 17 以上の keytool を使い、リポジトリの外に専用の鍵を作成します。既存の APK を更新する場合は同じ署名鍵を使います。鍵とパスワードのバックアップを別々に安全に保管してください。鍵を紛失するとインストール済みアプリを更新できません。
 
 ```sh
-export DPC_KEYSTORE="$HOME/terafleet-dpc.jks"
-keytool -genkeypair -keystore "$DPC_KEYSTORE" -alias terafleet -keyalg RSA -keysize 3072 -validity 10000
-export ADMIN_ORIGIN=https://admin.example.test
-bash android/build.sh
+umask 077
+export DPC_KEYSTORE="$HOME/terafleet-dpc.p12"
+keytool -genkeypair -storetype PKCS12 -keystore "$DPC_KEYSTORE" -alias terafleet \
+  -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=Terafleet DPC"
 ```
 
-ADMIN_ORIGIN は配置した管理画面と同じ HTTPS オリジンに置き換えます。接続先はビルド時に固定されます。署名検証済み APK は `dist/terafleet.apk` です。Worker の Actions では APK を作成・公開しません。
+パスワードは対話入力します。鍵とストアに共通の強いパスワードを使い、秘密鍵はこのファイルに1件だけ入れます。GitHub の Settings → Environments → production で main 限定の設定と承認者を確認し、以下の2件を **Environment secrets** に登録します。既存の Cloudflare・OIDC 用の3件は変更不要です。
 
-1. Android 11 以上で仕事用プロファイルに対応する検証用端末を使います。バックアップを確認し、既存の仕事用プロファイルや他の管理があれば中止します。信頼できる経路で自分で署名した APK を個人側にインストールします。
+- `DPC_KEYSTORE_BASE64` に PKCS12 ファイル全体の改行なし Base64 を設定します。
+- `DPC_KEYSTORE_PASSWORD` に作成時のパスワードを設定します。
+
+GitHub CLI では次のように登録できます。2つ目のコマンドでパスワードを対話入力します。Base64 も秘密情報です。ログ、Git、PR に貼らないでください。
+
+```bash
+set -o pipefail
+base64 < "$DPC_KEYSTORE" | tr -d '\n' | gh secret set DPC_KEYSTORE_BASE64 --repo terara-a/Terafleet --env production
+gh secret set DPC_KEYSTORE_PASSWORD --repo terara-a/Terafleet --env production
+```
+
+### マージ時と配布確認
+
+main の「Deploy Cloudflare Worker」が `android/build-ci.sh` から `android/build.sh` を実行します。接続先は `CLOUDFLARE_DEPLOYMENT_JSON` の hostname から決まり、APK に固定されます。versionName はマニフェストの値、versionCode は `GITHUB_RUN_NUMBER × 1000 + GITHUB_RUN_ATTEMPT` です。再実行は999回目までです。過去の run を再実行すると古い版を配布し得るため、再配置は最新 main で新規実行してください。ワークフローを作り直す場合も採番が既存版を超えるか確認します。
+
+- 2件とも未設定なら警告を出し、APK なしで Worker を自動配置します。以前の APK も配布されなくなります。後から両方登録したら main で Run workflow を実行します。
+- 片方だけ設定した場合や署名・検証に失敗した場合は D1 更新とデプロイの前に停止します。修正後に新規実行します。
+- 成功時は検証済み APK だけを専用ディレクトリに置き、生成する本番設定で Static Assets の `run_worker_first: true` を指定します。Worker と同時に配置し、R2 は使いません。署名鍵は一時ファイルから終了時に削除し、Worker に渡しません。
+
+配置承認後に Actions の成功を確認します。ログアウト状態で `/admin/terafleet.apk` が 401 を返すことを確認してください。公開 workers.dev では Actions でも確認します。本人の Teraland アカウントで `/admin` にログインし、バージョン（括弧内は versionCode）、バイト数、SHA-256 が表示されることを確認します。ダウンロード後は `sha256sum terafleet.apk` などで照合し、不一致ならインストールを中止します。
+
+### ローカルでのビルド
+
+Linux、JDK 17、zip、Android SDK Platform 35 と Build Tools 35.0.0 を用意し、ANDROID_HOME は SDK ルートに設定します。上記の DPC_KEYSTORE と検証用の HTTPS オリジンを指定し、リポジトリ直下で実行します。パスワードは対話入力します。署名検証済みの出力は `dist/terafleet.apk` です。
+
+```sh
+export ADMIN_ORIGIN=https://admin.example.test
+DPC_VERSION_CODE=2 bash android/build.sh
+```
+
+### 実機での登録
+
+1. Android 11 以上で仕事用プロファイルに対応する検証用端末を使います。バックアップを確認し、既存の仕事用プロファイルや他の管理があれば中止します。個人用ブラウザーで管理画面から APK をダウンロードし、個人側にインストールします。不明なアプリのインストールを一時許可した場合は許可を戻します。
 2. Terafleet から Android の設定に進み、仕事用プロファイルの追加に同意します。初期化や端末全体の管理を求められたら中止します。
 3. かばんマーク付きの Terafleet を開き、接続先を確認します。管理画面でコードを発行し、仕事用アプリに入力して「登録・同期」を押します。以降はコード欄を空にして同期します。通信が途切れたら管理画面を更新し、登録済みなら空欄で再同期、未登録ならコードを再発行します。
 4. [検証項目](byod-poc-plan.md) に沿って確認します。終了時は制限を解除・同期し、管理画面で適用済みを確認してから通信認証を失効します。Android の設定で仕事用プロファイルを削除すると仕事用データも消えます。
