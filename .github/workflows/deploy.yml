@@ -40,3 +40,4 @@ jobs:
           npx --no-install wrangler deploy --dry-run --config wrangler.production.json
           npx --no-install wrangler d1 migrations apply SETUP_DB --remote --config wrangler.production.json
           npx --no-install wrangler deploy --config wrangler.production.json --secrets-file worker-secrets.json
+          node infra/cloudflare/check-deployment.mts
