@@ -76,7 +76,7 @@ set -o pipefail
 terraform -chdir=infra/cloudflare output -raw deployment | gh secret set CLOUDFLARE_DEPLOYMENT_JSON --env production
 ```
 
-マージ後、GitHub Actions の「Deploy Cloudflare Worker」を main から手動実行します。push だけでは実行されません。テスト、型チェック、ビルド、配置設定の検査後に、リモート D1 へのマイグレーションと Workers Secrets を含むデプロイを実行します。実行前に変更 SQL を確認し、更新時は D1 の復元方法も確認します。Worker のロールバックで DB は元に戻りません。途中失敗時は適用済みのマイグレーションと Worker のバージョンを確認してください。
+PR のマージを含む main への push ごとに GitHub Actions の「Deploy Cloudflare Worker」が自動で起動します。production に承認者を設定している場合、ジョブは承認を待ちます。テスト、型チェック、ビルド、配置設定の検査後に、リモート D1 へのマイグレーションと Workers Secrets を含むデプロイを実行します。マージ前に変更 SQL を確認し、更新時は D1 の復元方法も確認します。Worker のロールバックで DB は元に戻りません。途中失敗時は適用済みのマイグレーションと Worker のバージョンを確認してください。
 
 **4. ホスト接続と確認**
 
@@ -94,7 +94,7 @@ terraform -chdir=infra/cloudflare apply publish.tfplan
 
 未認証で `/admin` がログインリンク付きの 401 を返すことを確認します。[本人の sub 設定](admin-setup.md) 後にログインし、登録コード発行ボタンが表示され、ログアウト後は再び 401 になることを確認します。
 
-通常のコード更新は Actions の手動実行だけで行えます。Terraform の出力変更時は Environment secret を更新して再配置します。
+初回設定や Secrets の更新だけでは自動起動しません。Terraform の出力を変更した場合も Environment secret を更新し、Actions で「Deploy Cloudflare Worker」を main から手動実行します。
 
 **Actions が成功してもアクセスできない場合**
 
@@ -109,7 +109,7 @@ terraform -chdir=infra/cloudflare output -raw deployment | gh secret set CLOUDFL
 
 **公開停止と切り替え**
 
-- workers.dev の緊急停止時は Cloudflare の Worker の Settings → Domains & Routes で workers.dev を無効化し、再配置を止めます。`publish_domain = false` に戻して plan と apply を行い、手順3の secret 更新と再配置まで完了します。古い secret のまま再配置すると再公開されます。
+- workers.dev の緊急停止時は Cloudflare の Worker の Settings → Domains & Routes で workers.dev を無効化し、Actions でワークフローを一時無効化し、実行中・待機中の配置がないことを確認します。`publish_domain = false` に戻して plan と apply を行い、手順3の secret 更新後にワークフローを再度有効化し、main から手動実行します。古い secret のまま再配置すると再公開されます。
 - 独自ドメインは `publish_domain = false` で Custom Domain だけが削除されることを確認して apply します。
 - ホストや方式の変更時は、まず旧ホストの公開を停止して到達できないことを確認します。D1 を維持し、非公開のまま新ホスト用の OIDC クライアント を準備し、手順3からやり直します。
 
