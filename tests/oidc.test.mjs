@@ -159,3 +159,29 @@ test('token endpoint redirects never issue a session or forward credentials', as
   assert.equal(result.status, 403);
   assert.doesNotMatch(result.headers.get('Set-Cookie'), /session/);
 });
+
+test('service binding handles both token and JWKS requests', async t => {
+  const f = await fixture(t);
+  const calls = [];
+  const provider = globalThis.fetch;
+  f.env.TERALAND = { async fetch(url, init) {
+    calls.push([String(url), init.redirect]);
+    return provider(url, init);
+  } };
+  t.mock.method(globalThis, 'fetch', () => assert.fail('unexpected external request'));
+  await session(f);
+  assert.deepEqual(calls, [[issuer + '/token', 'manual'], [issuer + '/jwks', 'manual']]);
+});
+
+test('initial setup shows only safe failure stages and never retries externally', async t => {
+  for (const [status, stage] of [[401, 'client'], [400, 'grant'], [503, 'token']]) {
+    const f = await fixture(t, {}, key, '');
+    f.env.TERALAND = { fetch: async () => new Response('private-detail', { status }) };
+    const response = await f.send(f.callback, f.cookie);
+    const text = await response.text();
+    assert.equal(response.status, 403);
+    assert.ok(text.includes('[OIDC-' + stage + ']'));
+    assert.doesNotMatch(text, /private-detail|test-secret|synthetic/);
+    assert.equal(f.count(), 0);
+  }
+});

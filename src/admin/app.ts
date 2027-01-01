@@ -1,4 +1,4 @@
-import { authorize, clearLogin, finishLogin, issueSession, logout, startLogin, type AdminIdentity, type AuthEnv } from './oidc.ts';
+import { authorize, clearLogin, finishLogin, issueSession, logout, startLogin, type LoginStage, type AdminIdentity, type AuthEnv } from './oidc.ts';
 export type AdminEnv = AuthEnv;
 
 interface Dependencies {
@@ -92,14 +92,16 @@ export function createAdminApp(deps: Dependencies = {}) {
         return await startLogin(env, redirect('/admin'), now());
       }
       if (request.method === 'GET' && url.pathname === '/auth/callback') {
+        let stage: LoginStage = 'callback';
         try {
-          const sub = await finishLogin(request, env, now());
+          const sub = await finishLogin(request, env, now(), value => { stage = value; });
           if (env.OIDC_ADMIN_SUB === '') {
             return clearLogin(message('管理権限は未設定です。ログインした本人の Teraland sub は ' + sub, 403));
           }
           return await issueSession(env, sub, redirect('/admin'), now());
         } catch {
-          return clearLogin(message('ログインできませんでした。/admin からやり直してください。', 403));
+          const hint = env.OIDC_ADMIN_SUB === '' ? ' [OIDC-' + stage + ']' : '';
+          return clearLogin(message('ログインできませんでした。/admin からやり直してください。' + hint, 403));
         }
       }
       if (request.method === 'POST' && url.pathname === '/auth/logout') {
