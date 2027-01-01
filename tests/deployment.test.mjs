@@ -24,8 +24,16 @@ function run(t, overrides = {}, config = local, credentials = JSON.stringify(goo
   const cwd = mkdtempSync(join(tmpdir(), 'terafleet-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   writeFileSync(join(cwd, 'wrangler.jsonc'), JSON.stringify(config));
-  const result = spawnSync(process.execPath, [resolve('infra/cloudflare/prepare.mts')], {
+  writeFileSync(join(cwd, 'mock.mjs'), `
+    globalThis.fetch = async (url, options) => {
+      if (url !== 'https://api.cloudflare.com/client/v4/accounts/${deployment.account_id}/workers/subdomain' ||
+          options.headers.Authorization !== 'Bearer test-token' || options.redirect !== 'error') throw Error();
+      return Response.json({ success: true, result: { subdomain: 'example' } });
+    };
+  `);
+  const result = spawnSync(process.execPath, ['--import', './mock.mjs', resolve('infra/cloudflare/prepare.mts')], {
     cwd, encoding: 'utf8', env: {
+      CLOUDFLARE_API_TOKEN: 'test-token',
       CLOUDFLARE_DEPLOYMENT_JSON: JSON.stringify({ ...deployment, ...overrides }),
       GOOGLE_SECRETS_JSON: credentials,
     },
@@ -47,8 +55,27 @@ test('uses the D1 output and keeps secrets separate from Wrangler configuration'
   assert.ok(secrets.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY === google.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY);
 });
 
+const hostname = local.name + '.example.workers.dev';
+for (const enabled of [false, true]) {
+  test('workers.dev matches the explicit publish setting ' + enabled, t => {
+    const result = run(t, { hostname, workers_dev: enabled });
+    assert.equal(result.status, 0, result.stderr);
+    const config = JSON.parse(readFileSync(join(result.cwd, 'wrangler.production.json')));
+    assert.equal(config.workers_dev, enabled);
+    assert.equal(config.preview_urls, false);
+    const secrets = JSON.parse(readFileSync(join(result.cwd, 'worker-secrets.json')));
+    assert.equal(secrets.ADMIN_ORIGIN, 'https://' + hostname);
+    assert.equal(secrets.ACCESS_AUDIENCE, deployment.audience);
+  });
+}
+
 test('refuses placeholder D1, alternate routes and malformed secrets without echoing inputs', t => {
   for (const result of [
+    run(t, { workers_dev: true }),
+    run(t, { hostname, workers_dev: 'false' }),
+    run(t, { hostname: 'other.example.workers.dev', workers_dev: true }),
+    run(t, { hostname: local.name + '.wrong.workers.dev', workers_dev: true }),
+    run(t, { hostname: local.name + '.extra.example.workers.dev', workers_dev: true }),
     run(t, { database_id: local.d1_databases[0].database_id }),
     run(t, {}, { ...local, workers_dev: true }),
     run(t, {}, { ...local, routes: ['*.example.test/*'] }),

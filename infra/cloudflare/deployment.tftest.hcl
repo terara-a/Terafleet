@@ -38,3 +38,54 @@ run "reject_wildcard" {
   }
   expect_failures = [var.hostname]
 }
+
+run "workers_private" {
+  command = plan
+  variables {
+    workers_subdomain = "example"
+    hostname          = null
+    zone_id           = null
+  }
+  assert {
+    condition     = !local.publish_workers_dev && cloudflare_zero_trust_access_application.admin.domain == "terafleet-poc.example.workers.dev" && length(cloudflare_workers_custom_domain.admin) == 0
+    error_message = "公開前に workers.dev のホストを保護する"
+  }
+}
+
+run "workers_publish" {
+  command = plan
+  variables {
+    workers_subdomain = "example"
+    hostname          = null
+    zone_id           = null
+    publish_domain    = true
+  }
+  assert {
+    condition     = local.publish_workers_dev && length(cloudflare_workers_custom_domain.admin) == 0
+    error_message = "workers.dev の公開には Custom Domain を作成しない"
+  }
+}
+
+run "reject_mixed_hosts" {
+  command = plan
+  variables {
+    workers_subdomain = "example"
+  }
+  expect_failures = [cloudflare_zero_trust_access_application.admin]
+}
+
+run "reject_missing_zone" {
+  command = plan
+  variables {
+    zone_id = null
+  }
+  expect_failures = [cloudflare_zero_trust_access_application.admin]
+}
+
+run "reject_workers_as_custom_domain" {
+  command = plan
+  variables {
+    hostname = "terafleet-poc.example.workers.dev"
+  }
+  expect_failures = [var.hostname]
+}
