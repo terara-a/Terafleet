@@ -25,9 +25,9 @@
 
 ## 構成
 
-管理者 → Cloudflare Access → 管理画面 / Workers API → Google OAuth → Android Management API → 仕事用プロファイル。
+管理者 → Teraland OIDC → 管理画面 / Workers API → Google OAuth → Android Management API → 仕事用プロファイル。
 
-- 管理画面は管理者本人に限定し、Workers 側でも Access JWT を検証する。
+- 管理画面は管理者本人に限定し、Workers 側で ID トークンと管理者セッションを検証する。
 - Google の認証情報はサーバー側だけで扱い、必要な値は Workers Secrets に保存する。アクセストークンや登録トークンをログに記録しない。
 - D1 に必要最小限の端末対応情報と操作履歴を保存する段階を設ける。実データをリポジトリにエクスポートしない。
 - Android アプリや独自 DPC、Python のランタイムは作成しない。
@@ -45,6 +45,6 @@
 
 ## 現在の進捗
 
-段階 1 の API クライアントに加え、段階 2 の管理画面、Cloudflare Access JWT 検証、D1 の登録状態、Enterprise 登録と固定の最小ポリシーを実装した。通信をモックしたテストとローカル環境で検証する。Google / Access の実認証、実際の Enterprise 作成・ポリシー変更、実機操作、Cloudflare へのデプロイは未実施。実機登録前の条件確認は引き続き必要。
+段階 1 の API クライアントに加え、段階 2 の管理画面、Teraland OIDC 認証、D1 の登録状態、Enterprise 登録と固定の最小ポリシーを実装した。通信をモックしたテストとローカル環境で検証する。Google / Teraland の実認証、実際の Enterprise 作成・ポリシー変更、実機操作、Cloudflare へのデプロイは未実施。実機登録前の条件確認は引き続き必要。
 
 実装・検証の手順は [開発ガイド](development.md) を参照する。

@@ -1,17 +1,12 @@
-import { createAccessVerifier, type AdminIdentity } from './access.ts';
+import { authorize, clearLogin, finishLogin, issueSession, logout, startLogin, type AdminIdentity, type AuthEnv } from './oidc.ts';
 import { SetupStore } from './store.ts';
 import { AndroidManagementClient } from '../google/android-management.ts';
 import { ServiceAccountTokenProvider } from '../google/auth.ts';
 
-export interface AdminEnv {
-  ADMIN_ORIGIN: string;
-  ACCESS_TEAM_DOMAIN: string;
-  ACCESS_AUDIENCE: string;
-  ADMIN_EMAIL: string;
+export interface AdminEnv extends AuthEnv {
   GOOGLE_CLOUD_PROJECT: string;
   GOOGLE_SERVICE_ACCOUNT_EMAIL: string;
   GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY: string;
-  SETUP_DB: D1Database;
 }
 
 interface Dependencies {
@@ -91,7 +86,6 @@ async function readForm(request: Request): Promise<URLSearchParams | undefined> 
 
 /** Dependencies are code-level test seams, never selected by a request or env bypass flag. */
 export function createAdminApp(deps: Dependencies = {}) {
-  const authCache = new WeakMap<AdminEnv, ReturnType<typeof createAccessVerifier>>();
   const apiCache = new WeakMap<AdminEnv, AndroidManagementClient>();
   const now = deps.now ?? Date.now;
   function api(env: AdminEnv) {
@@ -111,20 +105,36 @@ export function createAdminApp(deps: Dependencies = {}) {
       const expectedOrigin = origin(env);
       const url = new URL(request.url);
       if (url.origin !== expectedOrigin) return message('Not found', 404);
-      let identity: AdminIdentity;
-      try {
-        if (deps.authorize) identity = await deps.authorize(request, env);
-        else {
-          let verify = authCache.get(env);
-          if (!verify) { verify = createAccessVerifier({ teamDomain: env.ACCESS_TEAM_DOMAIN,
-            audience: env.ACCESS_AUDIENCE, adminEmail: env.ADMIN_EMAIL }); authCache.set(env, verify); }
-          identity = await verify(request);
-        }
-      } catch { return message('Unauthorized', 401); }
-
       if (request.method !== 'GET' && request.method !== 'POST') return message('Method not allowed', 405);
       if (request.method === 'POST' && (request.headers.get('Origin') !== expectedOrigin
         || request.headers.get('Sec-Fetch-Site') === 'cross-site')) return message('Forbidden', 403);
+      if (request.method === 'GET' && url.pathname === '/auth/login') {
+        return await startLogin(env, redirect('/admin'), now());
+      }
+      if (request.method === 'GET' && url.pathname === '/auth/callback') {
+        try {
+          const sub = await finishLogin(request, env, now());
+          if (env.OIDC_ADMIN_SUB === '') {
+            return clearLogin(message('管理権限は未設定です。ログインした本人の Teraland sub は ' + sub, 403));
+          }
+          return await issueSession(env, sub, redirect('/admin'), now());
+        } catch {
+          return clearLogin(message('ログインできませんでした。/admin からやり直してください。', 403));
+        }
+      }
+      if (request.method === 'POST' && url.pathname === '/auth/logout') {
+        return await logout(request, env, redirect('/admin'));
+      }
+      let identity: AdminIdentity;
+      try {
+        identity = deps.authorize ? await deps.authorize(request, env) : await authorize(request, env, now());
+      } catch {
+        if (!deps.authorize && request.method === 'GET' && url.pathname === '/admin') {
+          const login = page('<p><a href="/auth/login">Teraland でログイン</a></p>');
+          return new Response(login.body, { status: 401, headers: login.headers });
+        }
+        return message('Unauthorized', 401);
+      }
       const store = new SetupStore(env.SETUP_DB);
 
       if (request.method === 'GET' && url.pathname === '/api/enterprises') {
@@ -135,7 +145,7 @@ export function createAdminApp(deps: Dependencies = {}) {
 
       if (request.method === 'GET' && url.pathname === '/admin') {
         const state = await store.get();
-        return page(`<p>登録状態: ${escape(state.status)}</p><p><a href="/api/enterprises">Google の Enterprise 一覧（読み取り）</a></p>${state.status === 'created'
+        return page(`<form method="post" action="/auth/logout"><button>Terafleet からログアウト</button></form><p>登録状態: ${escape(state.status)}</p><p><a href="/api/enterprises">Google の Enterprise 一覧（読み取り）</a></p>${state.status === 'created'
           ? `<p>Enterprise: ${escape(state.enterprise_name ?? '')}</p><p>固定ポリシーのアプリ一覧を仕事用 Chrome のみにします。既にこのポリシーを利用する端末には変更が反映されます。新たな端末登録は行いません。</p><form method="post" action="/admin/policy"><button>最小ポリシーを作成・更新</button></form>`
           : `<p>Google の登録画面で規約・管理者を確認後、この管理画面で Enterprise 作成を確定します。</p><form method="post" action="/admin/signup"><button>Google の登録画面を準備</button></form>`}<p>creating / needs_review の場合は Google 側の結果を確認してください。登録の自動再試行は行いません。</p>`);
       }
