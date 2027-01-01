@@ -2,7 +2,7 @@
 
 Android Management API を利用する MDM の PoC。実行先は Cloudflare Workers、実装言語は TypeScript です。
 
-管理者認証付きの管理画面と、Enterprise 登録・最小ポリシー作成の基盤があります。Google の実 API 接続、実機登録、本番での動作は未検証です。
+Google の認証情報なしで Teraland の管理者ログインを検証できます。Google 連携は既定で無効です。Enterprise 登録・最小ポリシー作成の基盤があります。Google の実 API 接続、実機登録、本番での動作は未検証です。
 
 ## ドキュメント
 

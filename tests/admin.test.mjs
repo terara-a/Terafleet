@@ -19,7 +19,7 @@ function fixture(t, overrides = {}) {
       async run() { const result = sqlite.prepare(sql).run(...args); return { meta: { changes: Number(result.changes) } }; },
     };
   } };
-  const env = { ADMIN_ORIGIN: 'https://admin.example.test', SETUP_DB: db };
+  const env = { ANDROID_MANAGEMENT_ENABLED: 'true', ADMIN_ORIGIN: 'https://admin.example.test', SETUP_DB: db };
   const calls = [];
   let callback;
   let now = 1_800_000_000_000;
@@ -195,4 +195,24 @@ test('missing production configuration fails closed, with no local authenticatio
   });
   assert.equal(configuredOrigin.status, 401);
   assert.equal((await worker.fetch(new Request('https://admin.example.test/not-found'), {})).status, 404);
+});
+
+test('Google disabled by default even with old credentials, no setup mutation or external calls', async t => {
+  const f = fixture(t);
+  delete f.env.ANDROID_MANAGEMENT_ENABLED;
+  Object.assign(f.env, { GOOGLE_CLOUD_PROJECT: 'previous', GOOGLE_SERVICE_ACCOUNT_EMAIL: 'user@example.test',
+    GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY: 'unused' });
+  assert.equal((await f.send('/api/enterprises', 'GET', {}, { 'test-auth': 'deny' })).status, 401);
+  const dashboard = await f.send('/admin');
+  assert.equal(dashboard.status, 200);
+  const html = await dashboard.text();
+  assert.match(html, /Google 連携は無効/);
+  assert.match(html, /auth\/logout/);
+  assert.doesNotMatch(html, /admin\/signup|admin\/policy|api\/enterprises/);
+  for (const [path, method] of [['/api/enterprises', 'GET'], ['/admin/signup', 'POST'],
+    ['/admin/callback?state=example', 'GET'], ['/admin/enterprise', 'POST'], ['/admin/policy', 'POST']]) {
+    assert.equal((await f.send(path, method)).status, 403);
+  }
+  assert.equal((await f.store.get()).status, 'idle');
+  assert.deepEqual(f.calls, []);
 });

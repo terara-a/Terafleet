@@ -29,13 +29,14 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_DEPLOYMENT_JSON: ${{ secrets.CLOUDFLARE_DEPLOYMENT_JSON }}
-          GOOGLE_SECRETS_JSON: ${{ secrets.GOOGLE_SECRETS_JSON }}
+          ANDROID_MANAGEMENT_ENABLED: ${{ vars.ANDROID_MANAGEMENT_ENABLED }}
+          GOOGLE_SECRETS_JSON: ${{ vars.ANDROID_MANAGEMENT_ENABLED == 'true' && secrets.GOOGLE_SECRETS_JSON || '' }}
           OIDC_SECRETS_JSON: ${{ secrets.OIDC_SECRETS_JSON }}
         run: |
           set -euo pipefail
           umask 077
           trap 'rm -f wrangler.production.json worker-secrets.json' EXIT
-          : "${CLOUDFLARE_API_TOKEN:?}" "${CLOUDFLARE_DEPLOYMENT_JSON:?}" "${GOOGLE_SECRETS_JSON:?}" "${OIDC_SECRETS_JSON:?}"
+          : "${CLOUDFLARE_API_TOKEN:?}" "${CLOUDFLARE_DEPLOYMENT_JSON:?}" "${OIDC_SECRETS_JSON:?}"
           node infra/cloudflare/prepare.mts
           unset CLOUDFLARE_DEPLOYMENT_JSON GOOGLE_SECRETS_JSON OIDC_SECRETS_JSON
           npx --no-install wrangler deploy --dry-run --config wrangler.production.json
