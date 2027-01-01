@@ -12,25 +12,6 @@ resource "cloudflare_d1_database" "setup" {
 
   lifecycle {
     prevent_destroy = true
-  }
-}
-
-resource "cloudflare_zero_trust_access_application" "admin" {
-  account_id       = var.account_id
-  name             = local.worker.name
-  type             = "self_hosted"
-  domain           = local.hostname
-  destinations     = [{ type = "public", uri = local.hostname }]
-  session_duration = "1h"
-  policies = [{
-    name       = "Administrator"
-    precedence = 1
-    decision   = "allow"
-    include    = [{ email = { email = var.admin_email } }]
-  }]
-
-  lifecycle {
-    prevent_destroy = true
     precondition {
       condition     = local.use_workers_dev ? (var.hostname == null && var.zone_id == null) : (var.hostname != null && var.zone_id != null)
       error_message = "workers_subdomain のみ、または独自 hostname と zone_id の組を指定してください。"
@@ -46,8 +27,6 @@ resource "cloudflare_workers_custom_domain" "admin" {
   hostname    = local.hostname
   service     = local.worker.name
   environment = "production"
-
-  depends_on = [cloudflare_zero_trust_access_application.admin]
 }
 
 output "deployment" {
@@ -59,8 +38,13 @@ output "deployment" {
     worker_name   = local.worker.name
     workers_dev   = local.publish_workers_dev
     hostname      = local.hostname
-    admin_email   = var.admin_email
-    team_domain   = var.team_domain
-    audience      = cloudflare_zero_trust_access_application.admin.aud
   })
+}
+
+# 旧環境の Access は管理対象から外すだけにし、既存の保護を自動で削除しない。
+removed {
+  from = cloudflare_zero_trust_access_application.admin
+  lifecycle {
+    destroy = false
+  }
 }

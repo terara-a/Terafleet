@@ -4,11 +4,14 @@ import { createPrivateKey } from 'node:crypto';
 async function prepare() {
   const config = JSON.parse(readFileSync('wrangler.jsonc', 'utf8'));
   const input = JSON.parse(process.env.CLOUDFLARE_DEPLOYMENT_JSON!);
+  const oidc = JSON.parse(process.env.OIDC_SECRETS_JSON!);
   const google = JSON.parse(process.env.GOOGLE_SECRETS_JSON!);
   const [db] = config.d1_databases;
-  if (![input.account_id, input.database_id, input.hostname, input.team_domain, input.admin_email,
-    input.audience, google.GOOGLE_CLOUD_PROJECT, google.GOOGLE_SERVICE_ACCOUNT_EMAIL,
+  if (![input.account_id, input.database_id, input.hostname, oidc.OIDC_CLIENT_ID, oidc.OIDC_CLIENT_SECRET,
+    google.GOOGLE_CLOUD_PROJECT, google.GOOGLE_SERVICE_ACCOUNT_EMAIL,
     google.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY].every(v => typeof v === "string" && v.trim())) throw new Error();
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(oidc.OIDC_CLIENT_ID) || oidc.OIDC_CLIENT_ID.startsWith('dcr_') ||
+      typeof oidc.OIDC_ADMIN_SUB !== 'string' || oidc.OIDC_ADMIN_SUB.trim() !== oidc.OIDC_ADMIN_SUB) throw new Error();
   if (config.workers_dev !== false || config.preview_urls !== false ||
       config.observability.enabled !== false || 'routes' in config || 'route' in config ||
       config.name !== input.worker_name || db.database_name !== input.database_name ||
@@ -16,9 +19,7 @@ async function prepare() {
       !/^[a-f0-9]{32}$/.test(input.account_id) ||
       !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(input.database_id) ||
       input.database_id === db.database_id ||
-      !/^[a-z0-9-]+\.cloudflareaccess\.com$/.test(input.team_domain) ||
       !/^([a-z0-9-]+\.)+[a-z]{2,63}$/.test(input.hostname) ||
-      !/^[^\s@]+@[^\s@]+$/.test(input.admin_email) ||
       !/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(google.GOOGLE_CLOUD_PROJECT) ||
       !/^[^\s@]+@[^\s@]+$/.test(google.GOOGLE_SERVICE_ACCOUNT_EMAIL) ||
       !google.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY.startsWith('-----BEGIN PRIVATE KEY-----') ||
@@ -35,7 +36,7 @@ async function prepare() {
     if (worker !== config.name || suffix.join('.') !== 'workers.dev' ||
         !/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(subdomain)) throw new Error();
     if (input.workers_dev) {
-      // Wrangler はアカウントに登録済みのホストで公開する。Access の対象と照合する。
+      // Wrangler はアカウントに登録済みのホストで公開する。管理ホストと照合する。
       const token = process.env.CLOUDFLARE_API_TOKEN;
       if (!token) throw new Error();
       const response = await fetch(
@@ -52,9 +53,9 @@ async function prepare() {
   db.database_id = input.database_id;
   const secrets = {
     ADMIN_ORIGIN: 'https://' + input.hostname,
-    ADMIN_EMAIL: input.admin_email,
-    ACCESS_TEAM_DOMAIN: input.team_domain,
-    ACCESS_AUDIENCE: input.audience,
+    OIDC_CLIENT_ID: oidc.OIDC_CLIENT_ID,
+    OIDC_CLIENT_SECRET: oidc.OIDC_CLIENT_SECRET,
+    OIDC_ADMIN_SUB: oidc.OIDC_ADMIN_SUB,
     GOOGLE_CLOUD_PROJECT: google.GOOGLE_CLOUD_PROJECT,
     GOOGLE_SERVICE_ACCOUNT_EMAIL: google.GOOGLE_SERVICE_ACCOUNT_EMAIL,
     GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY: google.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY,
@@ -70,6 +71,6 @@ try {
   await prepare();
 } catch {
   // JSON や鍵のパースエラーには入力の一部が含まれ得る。
-  console.error('配置設定、workers.dev の登録と読み取り権限、Google 認証情報、出力ファイルの有無を確認してください。');
+  console.error('配置設定、workers.dev の登録と読み取り権限、OIDC と Google の認証情報、出力ファイルの有無を確認してください。');
   process.exitCode = 1;
 }

@@ -24,23 +24,6 @@ variable "hostname" {
   }
 }
 
-variable "team_domain" {
-  type = string
-  validation {
-    condition     = can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.cloudflareaccess\\.com$", var.team_domain))
-    error_message = "Access のチームドメインを指定してください。"
-  }
-}
-
-variable "admin_email" {
-  type      = string
-  sensitive = true
-  validation {
-    condition     = can(regex("^[^@[:space:],*]+@[^@[:space:],*]+$", var.admin_email))
-    error_message = "管理者本人のメールアドレスを1件指定してください。"
-  }
-}
-
 variable "publish_domain" {
   type        = bool
   description = "独自ドメインを接続する、または次回配置用に workers.dev を有効にする"

@@ -10,9 +10,9 @@ const local = JSON.parse(readFileSync('wrangler.jsonc', 'utf8'));
 const deployment = {
   worker_name: local.name, database_name: local.d1_databases[0].database_name,
   account_id: 'a'.repeat(32), database_id: '11111111-1111-4111-8111-111111111111',
-  admin_email: 'admin@example.test', hostname: 'admin.example.test',
-  audience: 'test-audience', team_domain: 'example.cloudflareaccess.com',
+  hostname: 'admin.example.test',
 };
+const oidc = { OIDC_CLIENT_ID: 'terafleet', OIDC_CLIENT_SECRET: 'test-secret', OIDC_ADMIN_SUB: 'admin-sub' };
 const google = {
   GOOGLE_CLOUD_PROJECT: 'test-project',
   GOOGLE_SERVICE_ACCOUNT_EMAIL: 'worker@example.test',
@@ -20,7 +20,7 @@ const google = {
     .privateKey.export({ type: 'pkcs8', format: 'pem' }),
 };
 
-function run(t, overrides = {}, config = local, credentials = JSON.stringify(google)) {
+function run(t, overrides = {}, config = local, credentials = JSON.stringify(google), auth = oidc) {
   const cwd = mkdtempSync(join(tmpdir(), 'terafleet-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   writeFileSync(join(cwd, 'wrangler.jsonc'), JSON.stringify(config));
@@ -35,6 +35,7 @@ function run(t, overrides = {}, config = local, credentials = JSON.stringify(goo
     cwd, encoding: 'utf8', env: {
       CLOUDFLARE_API_TOKEN: 'test-token',
       CLOUDFLARE_DEPLOYMENT_JSON: JSON.stringify({ ...deployment, ...overrides }),
+      OIDC_SECRETS_JSON: JSON.stringify(auth),
       GOOGLE_SECRETS_JSON: credentials,
     },
   });
@@ -51,7 +52,7 @@ test('uses the D1 output and keeps secrets separate from Wrangler configuration'
   if (process.platform !== 'win32') assert.equal(statSync(path).mode & 0o777, 0o600);
   const secrets = JSON.parse(readFileSync(path));
   assert.equal(secrets.ADMIN_ORIGIN, 'https://admin.example.test');
-  assert.equal(secrets.ACCESS_AUDIENCE, deployment.audience);
+  assert.equal(secrets.OIDC_ADMIN_SUB, oidc.OIDC_ADMIN_SUB);
   assert.ok(secrets.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY === google.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY);
 });
 
@@ -65,12 +66,13 @@ for (const enabled of [false, true]) {
     assert.equal(config.preview_urls, false);
     const secrets = JSON.parse(readFileSync(join(result.cwd, 'worker-secrets.json')));
     assert.equal(secrets.ADMIN_ORIGIN, 'https://' + hostname);
-    assert.equal(secrets.ACCESS_AUDIENCE, deployment.audience);
+    assert.equal(secrets.OIDC_ADMIN_SUB, oidc.OIDC_ADMIN_SUB);
   });
 }
 
 test('refuses placeholder D1, alternate routes and malformed secrets without echoing inputs', t => {
   for (const result of [
+    run(t, {}, local, undefined, {}),
     run(t, { workers_dev: true }),
     run(t, { hostname, workers_dev: 'false' }),
     run(t, { hostname: 'other.example.workers.dev', workers_dev: true }),

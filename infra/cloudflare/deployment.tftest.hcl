@@ -1,11 +1,9 @@
 mock_provider "cloudflare" {}
 
 variables {
-  account_id  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-  zone_id     = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-  hostname    = "admin.example.test"
-  team_domain = "example.cloudflareaccess.com"
-  admin_email = "admin@example.test"
+  account_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  zone_id    = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  hostname   = "admin.example.test"
 }
 
 run "private_setup" {
@@ -14,10 +12,7 @@ run "private_setup" {
     condition     = length(cloudflare_workers_custom_domain.admin) == 0
     error_message = "初回は公開しない"
   }
-  assert {
-    condition     = one(one(cloudflare_zero_trust_access_application.admin.policies).include).email.email == var.admin_email
-    error_message = "Access と Worker の管理者を一致させる"
-  }
+
 }
 
 run "publish" {
@@ -26,7 +21,7 @@ run "publish" {
     publish_domain = true
   }
   assert {
-    condition     = one(cloudflare_workers_custom_domain.admin).hostname == cloudflare_zero_trust_access_application.admin.domain
+    condition     = one(cloudflare_workers_custom_domain.admin).hostname == local.hostname
     error_message = "管理画面のホストだけを接続する"
   }
 }
@@ -47,8 +42,8 @@ run "workers_private" {
     zone_id           = null
   }
   assert {
-    condition     = !local.publish_workers_dev && cloudflare_zero_trust_access_application.admin.domain == "terafleet-poc.example.workers.dev" && length(cloudflare_workers_custom_domain.admin) == 0
-    error_message = "公開前に workers.dev のホストを保護する"
+    condition     = !local.publish_workers_dev && local.hostname == "terafleet-poc.example.workers.dev" && length(cloudflare_workers_custom_domain.admin) == 0
+    error_message = "初回配置は workers.dev を無効にする"
   }
 }
 
@@ -71,7 +66,7 @@ run "reject_mixed_hosts" {
   variables {
     workers_subdomain = "example"
   }
-  expect_failures = [cloudflare_zero_trust_access_application.admin]
+  expect_failures = [cloudflare_d1_database.setup]
 }
 
 run "reject_missing_zone" {
@@ -79,7 +74,7 @@ run "reject_missing_zone" {
   variables {
     zone_id = null
   }
-  expect_failures = [cloudflare_zero_trust_access_application.admin]
+  expect_failures = [cloudflare_d1_database.setup]
 }
 
 run "reject_workers_as_custom_domain" {

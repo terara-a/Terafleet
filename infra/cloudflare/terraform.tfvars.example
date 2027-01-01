@@ -3,6 +3,4 @@ workers_subdomain = "example"
 # 独自ドメインの場合は workers_subdomain を削除し、次の2項目を設定します。
 # zone_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 # hostname = "admin.example.test"
-team_domain    = "example.cloudflareaccess.com"
-admin_email    = "admin@example.test"
 publish_domain = false
