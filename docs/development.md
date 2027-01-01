@@ -65,7 +65,9 @@ terraform -chdir=infra/cloudflare apply initial.tfplan
 
 **3. Worker の配置**
 
-GitHub の Environment `production` を main のみ許可する設定で作り、承認者を設定します。ログイン検証では次の3つの Environment secrets を登録します。Google の認証情報は不要です。
+GitHub の対象リポジトリで Settings → Secrets and variables → Actions → Repository secrets を開き、New repository secret から以下の3件を登録します。Google の認証情報は不要です。
+
+既存のデプロイジョブは `environment: production` を指定しています。Secrets はリポジトリに登録し、同名の Environment secrets がある場合はそちらが優先される点に注意してください。Repository secrets は他のワークフローからも参照できるため、書き込み権限を限定し、ワークフローの変更をレビューしてください。
 
 - `CLOUDFLARE_API_TOKEN` は対象アカウントの Workers Scripts と D1 の編集用です。Terraform 用とは分けます。workers.dev 公開時はアカウントのサブドメイン取得（GET /accounts/{account_id}/workers/subdomain）にも使います。登録値と管理ホストが一致しなければマイグレーション前に停止します。
 - `CLOUDFLARE_DEPLOYMENT_JSON` は Terraform の出力です。GitHub CLI で端末に表示せず渡せます。
@@ -73,7 +75,7 @@ GitHub の Environment `production` を main のみ許可する設定で作り�
 
 ```sh
 set -o pipefail
-terraform -chdir=infra/cloudflare output -raw deployment | gh secret set CLOUDFLARE_DEPLOYMENT_JSON --env production
+terraform -chdir=infra/cloudflare output -raw deployment | gh secret set CLOUDFLARE_DEPLOYMENT_JSON --repo terara-a/Terafleet
 ```
 
 PR のマージを含む main への push ごとに GitHub Actions の「Deploy Cloudflare Worker」が自動で起動します。production に承認者を設定している場合、ジョブは承認を待ちます。テスト、型チェック、ビルド、配置設定の検査後に、リモート D1 へのマイグレーションと Workers Secrets を含むデプロイを実行します。マージ前に変更 SQL を確認し、更新時は D1 の復元方法も確認します。Worker のロールバックで DB は元に戻りません。途中失敗時は適用済みのマイグレーションと Worker のバージョンを確認してください。
@@ -94,15 +96,15 @@ terraform -chdir=infra/cloudflare apply publish.tfplan
 
 未認証で `/admin` がログインリンク付きの 401 を返すことを確認します。[本人の sub 設定](admin-setup.md) 後にログインし、登録コード発行ボタンが表示され、ログアウト後は再び 401 になることを確認します。
 
-初回設定や Secrets の更新だけでは自動起動しません。Terraform の出力を変更した場合も Environment secret を更新し、Actions で「Deploy Cloudflare Worker」を main から手動実行します。
+初回設定や Secrets の更新だけでは自動起動しません。Terraform の出力を変更した場合も Repository secret を更新し、Actions で「Deploy Cloudflare Worker」を main から手動実行します。
 
 **Actions が成功してもアクセスできない場合**
 
-workers.dev を使う場合、初回の非公開配置では Wrangler が `No targets deployed` と表示し、Actions の概要に非公開の警告が出ます。公開するには手順4の公開前確認を済ませ、`publish_domain = true` で plan と apply を行い、次のコマンドで production の設定を更新してから main で「Deploy Cloudflare Worker」を新規実行してください。
+workers.dev を使う場合、初回の非公開配置では Wrangler が `No targets deployed` と表示し、Actions の概要に非公開の警告が出ます。公開するには手順4の公開前確認を済ませ、`publish_domain = true` で plan と apply を行い、次のコマンドで Repository secret を更新してから main で「Deploy Cloudflare Worker」を新規実行してください。
 
 ```sh
 set -o pipefail
-terraform -chdir=infra/cloudflare output -raw deployment | gh secret set CLOUDFLARE_DEPLOYMENT_JSON --env production
+terraform -chdir=infra/cloudflare output -raw deployment | gh secret set CLOUDFLARE_DEPLOYMENT_JSON --repo terara-a/Terafleet
 ```
 
 公開設定の workers.dev では、配置後に Actions が /health の 200 と署名検証結果、未ログインの /admin の 401 を最大6回確認します。疎通確認で失敗しても Worker と D1 の変更は残ります。独自ドメインは Terraform で接続するため、疎通は接続後に手動で確認します。
@@ -130,7 +132,7 @@ keytool -genkeypair -storetype PKCS12 -keystore "$DPC_KEYSTORE" -alias terafleet
   -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=Terafleet DPC"
 ```
 
-パスワードは対話入力します。鍵とストアに共通の強いパスワードを使い、秘密鍵はこのファイルに1件だけ入れます。GitHub の Settings → Environments → production で main 限定の設定と承認者を確認し、以下の2件を **Environment secrets** に登録します。既存の Cloudflare・OIDC 用の3件は変更不要です。
+パスワードは対話入力します。鍵とストアに共通の強いパスワードを使い、秘密鍵はこのファイルに1件だけ入れます。対象リポジトリの Settings → Secrets and variables → Actions で New repository secret を選び、以下の2件を登録します。既存の Cloudflare・OIDC 用の3件は変更不要です。
 
 - `DPC_KEYSTORE_BASE64` に PKCS12 ファイル全体の改行なし Base64 を設定します。
 - `DPC_KEYSTORE_PASSWORD` に作成時のパスワードを設定します。
@@ -139,8 +141,8 @@ GitHub CLI では次のように登録できます。2つ目のコマンドで�
 
 ```bash
 set -o pipefail
-base64 < "$DPC_KEYSTORE" | tr -d '\n' | gh secret set DPC_KEYSTORE_BASE64 --repo terara-a/Terafleet --env production
-gh secret set DPC_KEYSTORE_PASSWORD --repo terara-a/Terafleet --env production
+base64 < "$DPC_KEYSTORE" | tr -d '\n' | gh secret set DPC_KEYSTORE_BASE64 --repo terara-a/Terafleet
+gh secret set DPC_KEYSTORE_PASSWORD --repo terara-a/Terafleet
 ```
 
 ### マージ時と配布確認
@@ -151,7 +153,7 @@ main の「Deploy Cloudflare Worker」が `android/build-ci.sh` から `android/
 - 片方だけ設定した場合や署名・検証に失敗した場合は D1 更新とデプロイの前に停止します。修正後に新規実行します。
 - 成功時は検証済み APK だけを専用ディレクトリに置き、生成する本番設定で Static Assets の `run_worker_first: true` を指定します。Worker と同時に配置し、R2 は使いません。署名鍵は一時ファイルから終了時に削除し、Worker に渡しません。
 
-配置承認後に Actions の成功を確認します。ログアウト状態で `/admin/terafleet.apk` が 401 を返すことを確認してください。公開 workers.dev では Actions でも確認します。本人の Teraland アカウントで `/admin` にログインし、バージョン（括弧内は versionCode）、バイト数、SHA-256 が表示されることを確認します。ダウンロード後は `sha256sum terafleet.apk` などで照合し、不一致ならインストールを中止します。
+マージ後に Actions の署名ステップで未設定の警告が出ていないことと、デプロイの成功を確認します。ログアウト状態で `/admin/terafleet.apk` が 401 を返すことを確認してください。公開 workers.dev では Actions でも確認します。本人の Teraland アカウントで `/admin` にログインし、バージョン（括弧内は versionCode）、バイト数、SHA-256 が表示されることを確認します。ダウンロード後は `sha256sum terafleet.apk` などで照合し、不一致ならインストールを中止します。
 
 ### ローカルでのビルド
 
