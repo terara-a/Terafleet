@@ -17,3 +17,8 @@ dist/
 crash*.log
 /wrangler.production.json
 /worker-secrets.json
+
+*.jks
+*.keystore
+*.p12
+*.apk

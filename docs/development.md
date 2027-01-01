@@ -21,51 +21,9 @@ npm run dev
 curl --fail --silent --show-error --noproxy 127.0.0.1 http://127.0.0.1:8787/health
 ```
 
-期待する応答は `{"runtime":"cloudflare-workers","rsaSha256":true}` です。Workers の HTTP 応答と Web Crypto の RSA-SHA256 署名・検証を確認します。Google API への接続や MDM の動作を確認するものではありません。管理機能は未設定なら 503、認証なしなら 401、想定外のホストなら 404 で拒否します。ローカル認証バイパスはありません。
+期待する応答は `{"runtime":"cloudflare-workers","rsaSha256":true}` です。Workers の HTTP 応答と Web Crypto の RSA-SHA256 署名・検証を確認します。MDM の動作を確認するものではありません。管理機能は未設定なら 503、認証なしなら 401、想定外のホストなら 404 で拒否します。ローカル認証バイパスはありません。
 
 クラウド環境では既存のチェックアウトを使用してください。タスクごとに環境は分離されているため、明示的な依頼がなければ Git worktree の追加は不要です。起動プロセスは環境スナップショットに保持されないため、必要なときに `npm run dev` を実行します。
-
-## Android Management API の接続準備
-
-実際の API 呼び出しには、以下が別途必要です。
-
-- Google Cloud プロジェクトと Android Management API の有効化
-- 適切な API 権限を持つ認証主体（標準の API ロールは `roles/androidmanagement.user`）と、`https://www.googleapis.com/auth/androidmanagement` スコープのアクセストークン
-- Enterprise の登録と検証用 Android 端末
-
-Workers からは `fetch` で Google の HTTPS REST API を呼びます。本番用の認証情報と管理画面の設定は [管理画面・Enterprise 登録](admin-setup.md) を参照してください。トークン、秘密鍵、端末登録トークンはソースやログに含めず、安全な設定機構で管理してください。ローカル設定用の `.dev.vars` と `.env` は Git の対象外です。
-
-接続確認は、認証を設定した後に対象プロジェクトの `enterprises.list` を読み取り専用で実行します。管理画面には Enterprise の作成・最小ポリシーの作成機能がありますが、実行前に対象と影響を確認してください。端末操作は未実装です。利用前に Google の利用資格・利用条件も確認してください。
-
-- [Android Management API の開始手順](https://developers.google.com/android/management/quickstart)
-- [Cloudflare Workers の開発手順](https://developers.cloudflare.com/workers/development-testing/)
-
-### 認証・API クライアント
-
-`src/google/auth.ts` の `ServiceAccountTokenProvider` は、PKCS#8 PEM のサービスアカウント秘密鍵から Web Crypto で RS256 JWT を署名し、Google の固定 OAuth エンドポイントでアクセストークンに交換します。有効期限前に更新し、並行リクエストでは交換処理を共有します。ネットワーク待機には 10 秒のタイムアウトを設け、エラー本文に Google の応答やトークンを含めません。
-
-`src/google/android-management.ts` の `AndroidManagementClient` は、プロジェクトを固定した Enterprise 一覧・Google の登録 URL 作成・Enterprise 作成・固定の最小ポリシーの作成に対応します。端末登録トークン・端末コマンド・削除のメソッドはありません。
-
-内部クライアントの利用例（管理画面では本人の認証を検証してから呼び出します）:
-
-```ts
-import { ServiceAccountTokenProvider } from './src/google/auth.ts';
-import { AndroidManagementClient } from './src/google/android-management.ts';
-
-// env は Workers のサーバー側バインディング。値はブラウザーへ渡さない。
-const tokens = new ServiceAccountTokenProvider({
-  clientEmail: env.GOOGLE_SERVICE_ACCOUNT_EMAIL,
-  privateKey: env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY,
-});
-const client = new AndroidManagementClient(env.GOOGLE_CLOUD_PROJECT, tokens);
-const page = await client.listEnterprises();
-```
-
-`GOOGLE_CLOUD_PROJECT` とサービスアカウントのメールアドレスを設定し、秘密鍵は Workers Secrets（ローカルでは Git 対象外の設定）で扱います。鍵は実際の改行を含む PEM とし、注入済みの認証ファイルを上書きしないでください。採用前にサービスアカウントの権限と鍵のローテーション手順も確認します。これはサーバー側認証の一方式であり、Google の個人アカウントでの対話ログインを代行する機能ではありません。
-
-`npm test` は実行時に一時的な鍵を生成し、OAuth と API の通信をモックします。署名検証、登録状態の期限・再利用・並行処理、CSRF 対策も確認します。D1 用 SQL は同じマイグレーションを使う一時 SQLite で検証します。実認証や端末情報は不要で、外部 API を呼びません。`npm run build` は管理機能を含む Worker 全体をバンドルします。実際の Teraland・Google 接続とリモート D1 は、別途設定後の検証が必要です。
-
-実機検証結果の機種名、OS 情報、端末識別子、登録トークン、QR コード、スクリーンショットを Git や PR に追加しないでください。計画は [BYOD PoC 計画](byod-poc-plan.md) を参照してください。
 
 ## Cloudflare への配置
 
@@ -134,7 +92,7 @@ terraform -chdir=infra/cloudflare apply publish.tfplan
 - **workers.dev** は公開フラグを含む deployment 出力だけが変わります。apply 後、手順3の gh コマンドで `CLOUDFLARE_DEPLOYMENT_JSON` を更新し、Actions を再実行します。Wrangler がこの時点で workers.dev を有効化します。プレビュー URL は無効のままです。
 - **独自ドメイン** は Custom Domain の追加だけです。apply でホストが接続されます。
 
-未認証で /admin がログインリンク付きの 401、/api/enterprises が 401 を返すことを確認します。[本人の sub 設定](admin-setup.md) 後にログインして、管理画面で Google 連携が無効と表示されること、/api/enterprises が 403、ログアウト後は 401 に戻ることを確認します。
+未認証で `/admin` がログインリンク付きの 401 を返すことを確認します。[本人の sub 設定](admin-setup.md) 後にログインし、登録コード発行ボタンが表示され、ログアウト後は再び 401 になることを確認します。
 
 通常のコード更新は Actions の手動実行だけで行えます。Terraform の出力変更時は Environment secret を更新して再配置します。
 
@@ -144,11 +102,24 @@ terraform -chdir=infra/cloudflare apply publish.tfplan
 - 独自ドメインは `publish_domain = false` で Custom Domain だけが削除されることを確認して apply します。
 - ホストや方式の変更時は、まず旧ホストの公開を停止して到達できないことを確認します。D1 を維持し、非公開のまま新ホスト用の OIDC クライアント を準備し、手順3からやり直します。
 
-### Google 連携の有効化と停止
+## 旧構成からの移行
 
-[Google の利用条件](https://developers.google.com/android/management/permissible-usage) と許可された用途を確認してください。個人用 PoC では例外の確認が取れるまで無効のままにします。端末登録には別途、初期登録枠が必要です。
+既存の D1 にも `0003_dpc.sql` まで順に適用します。旧 setup_state は保持します。Google の Enterprise や既存のプロファイルは移行されません。旧 Google 連携のフラグと Secrets は読み込みません。以前の環境に残る Google 用 Secrets やサービスアカウント鍵は利用先を確認して別途整理してください。
 
-1. 利用が認められた場合は GitHub の production に `GOOGLE_SECRETS_JSON` を追加します。[管理画面の設定](admin-setup.md) の `GOOGLE_CLOUD_PROJECT`、`GOOGLE_SERVICE_ACCOUNT_EMAIL`、`GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY` を含む JSON オブジェクトです。PKCS#8 PEM の改行は JSON 内で `\n` と表現します。
-2. production の Environment variable `ANDROID_MANAGEMENT_ENABLED` を小文字の `true` にして手動で再配置します。認証情報に不足があればリモート D1 の変更前に停止します。ローカルでの有効化も同じ変数を使います。
-3. 最初に読み取り専用の Enterprise 一覧を確認します。登録やポリシー変更は対象と影響を確認してから実施します。
-4. 停止するときは変数を `false` にして再配置します。以前の Workers Secrets は自動削除されません。不要になった鍵は別途失効させてください。既存の登録状態とポリシーは保持されます。
+## 独自 DPC のビルドと登録
+
+Linux、JDK 17、zip、Android SDK Platform 35 と Build Tools 35.0.0 を用意し、ANDROID_HOME は SDK ルートに設定します。以下はリポジトリ直下から実行します。初回だけ署名鍵を生成し、鍵とパスワードは安全に保管します。更新には同じ鍵と増加した versionCode を使います。
+
+```sh
+export DPC_KEYSTORE="$HOME/terafleet-dpc.jks"
+keytool -genkeypair -keystore "$DPC_KEYSTORE" -alias terafleet -keyalg RSA -keysize 3072 -validity 10000
+export ADMIN_ORIGIN=https://admin.example.test
+bash android/build.sh
+```
+
+ADMIN_ORIGIN は配置した管理画面と同じ HTTPS オリジンに置き換えます。接続先はビルド時に固定されます。署名検証済み APK は `dist/terafleet.apk` です。Worker の Actions では APK を作成・公開しません。
+
+1. Android 11 以上で仕事用プロファイルに対応する検証用端末を使います。バックアップを確認し、既存の仕事用プロファイルや他の管理があれば中止します。信頼できる経路で自分で署名した APK を個人側にインストールします。
+2. Terafleet から Android の設定に進み、仕事用プロファイルの追加に同意します。初期化や端末全体の管理を求められたら中止します。
+3. かばんマーク付きの Terafleet を開き、接続先を確認します。管理画面でコードを発行し、仕事用アプリに入力して「登録・同期」を押します。以降はコード欄を空にして同期します。通信が途切れたら管理画面を更新し、登録済みなら空欄で再同期、未登録ならコードを再発行します。
+4. [検証項目](byod-poc-plan.md) に沿って確認します。終了時は制限を解除・同期し、管理画面で適用済みを確認してから通信認証を失効します。Android の設定で仕事用プロファイルを削除すると仕事用データも消えます。
