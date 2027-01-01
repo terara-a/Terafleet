@@ -96,6 +96,17 @@ terraform -chdir=infra/cloudflare apply publish.tfplan
 
 通常のコード更新は Actions の手動実行だけで行えます。Terraform の出力変更時は Environment secret を更新して再配置します。
 
+**Actions が成功してもアクセスできない場合**
+
+workers.dev を使う場合、初回の非公開配置では Wrangler が `No targets deployed` と表示し、Actions の概要に非公開の警告が出ます。公開するには手順4の公開前確認を済ませ、`publish_domain = true` で plan と apply を行い、次のコマンドで production の設定を更新してから main で「Deploy Cloudflare Worker」を新規実行してください。
+
+```sh
+set -o pipefail
+terraform -chdir=infra/cloudflare output -raw deployment | gh secret set CLOUDFLARE_DEPLOYMENT_JSON --env production
+```
+
+公開設定の workers.dev では、配置後に Actions が /health の 200 と署名検証結果、未ログインの /admin の 401 を最大6回確認します。疎通確認で失敗しても Worker と D1 の変更は残ります。独自ドメインは Terraform で接続するため、疎通は接続後に手動で確認します。
+
 **公開停止と切り替え**
 
 - workers.dev の緊急停止時は Cloudflare の Worker の Settings → Domains & Routes で workers.dev を無効化し、再配置を止めます。`publish_domain = false` に戻して plan と apply を行い、手順3の secret 更新と再配置まで完了します。古い secret のまま再配置すると再公開されます。

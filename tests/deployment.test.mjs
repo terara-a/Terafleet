@@ -1,3 +1,4 @@
+import { checkDeployment } from '../infra/cloudflare/check-deployment.mts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync, rmSync, statSync } from 'node:fs';
@@ -84,4 +85,30 @@ test('initial deployment allows discovering the admin subject', t => {
   const result = run(t, {}, local, { ...oidc, OIDC_ADMIN_SUB: '' });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(JSON.parse(readFileSync(join(result.cwd, 'worker-secrets.json'))).OIDC_ADMIN_SUB, '');
+});
+
+
+test('private and custom deployments explain next steps without probing', async t => {
+  const request = t.mock.method(globalThis, 'fetch', () => assert.fail());
+  assert.match(await checkDeployment('https://' + hostname, false, 1), /^::warning::.*publish_domain.*CLOUDFLARE_DEPLOYMENT_JSON/);
+  assert.match(await checkDeployment('https://admin.example.test', false, 1), /独自ドメイン/);
+  assert.equal(request.mock.callCount(), 0);
+});
+
+test('public deployment requires healthy runtime and protected admin', async t => {
+  const origin = 'https://' + hostname;
+  let verified = true;
+  let status = 401;
+  const request = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(options.redirect, 'error');
+    if (url === origin + '/health') return Response.json({ runtime: 'cloudflare-workers', rsaSha256: verified });
+    assert.equal(url, origin + '/admin');
+    return new Response(null, { status });
+  });
+  assert.match(await checkDeployment(origin, true, 1), /401/);
+  assert.equal(request.mock.callCount(), 2);
+  status = 200;
+  await assert.rejects(checkDeployment(origin, true, 1), /\/admin/);
+  verified = false;
+  await assert.rejects(checkDeployment(origin, true, 1), /\/health/);
 });
