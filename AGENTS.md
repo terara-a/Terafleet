@@ -2,8 +2,8 @@
 
 ## 決定事項
 
-- Android 向け MDM の PoC。独自 DPC ではなく Android Management API を利用する。
-- 実装は TypeScript、最終配置先は Cloudflare Workers。Python は使用しない。
+- Android 向け MDM の PoC。独自 DPC で BYOD の仕事用プロファイルを管理する。
+- 管理側は TypeScript と Cloudflare Workers、端末側は Java と Android SDK。Python は使用しない。
 - README はプロジェクト概要とドキュメントへのリンクに絞る。ローカル起動・検証・接続準備・デプロイなどの手順は `docs/development.md` に記載し、README からリンクする。
 - やり取りとドキュメントは日本語を基本とする。
 - 当面の計画は `docs/byod-poc-plan.md`。個人所有端末の仕事用プロファイルに限定し、初期化・ワイプ・端末削除は初期 PoC に実装しない。
@@ -13,13 +13,12 @@
 
 - 開発環境追加の PR #1 はマージ済み。
 - `tooling/environment-check.ts` は環境検証用 Worker。本体の MDM アプリではない。
-- `/health` は HTTP 応答と Web Crypto の RSA-SHA256 署名・検証を確認する。Google 認証や端末管理の動作を保証しない。
+- `/health` は HTTP 応答と Web Crypto の RSA-SHA256 署名・検証を確認する。端末管理の動作を保証しない。
 - 型チェック、バンドル生成、ローカルの `/health` の 200 応答と未知のパスの 404 応答を確認済み。
-- `src/worker.ts` が入口。`/health` は検証用、`/admin` と `/api/` は Teraland OIDC の本人限定セッションを検証する。ローカル用の認証バイパスは設けない。
-- `src/google/` に Google 認証、Enterprise 一覧・登録 URL・作成・固定の最小ポリシーのクライアントがある。端末登録トークン、端末操作・削除のメソッドはない。
-- 登録状態は D1 の `setup_state` に保存する。署名検証や登録状態のテストは合成データと一時的な鍵・SQLite で実行する。Enterprise 作成結果が不明な場合は `creating` / `needs_review` を自動解除せず、実結果を確認する。
-- `wrangler.jsonc` の D1 ID はローカル検証用のプレースホルダー。実環境の認証・DB・HTTPS オリジン・OIDC 設定は別途必要。実 API 接続、実機登録、本番デプロイは未検証。設定値の存在だけで成功としない。
-- Google の登録コールバックには一時トークンが query に含まれる。リクエスト URL をログに出さず、公開前に Cloudflare / プロキシ側のログも無効化・マスキングする。アプリのレスポンスは no-store / no-referrer とする。
+- `src/worker.ts` が入口。`/health` は検証用、`/admin` と管理操作は Teraland OIDC の本人限定セッションを検証する。ローカル用の認証バイパスは設けない。
+- android/ の独自 DPC は仕事用プロファイルの Profile Owner 専用。端末側の /dpc/ はブラウザーと別の認証を使う。
+- D1 の dpc_profile にコードと端末資格情報のハッシュ、制限と適用報告を保存する。過去の setup_state は参照しない。
+- /dpc/ の本文・Authorization、OIDC の query、秘密情報をログに残さない。実機登録・本番デプロイは未検証。
 
 ## 開発時の参照先と注意点
 

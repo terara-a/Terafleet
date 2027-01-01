@@ -17,7 +17,7 @@ const seconds = Math.floor(start / 1000);
 async function fixture(t, claims = {}, signing = key, admin = "owner") {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  for (const file of ['0001_setup', '0002_admin_auth']) {
+  for (const file of ['0001_setup', '0002_admin_auth', '0003_dpc']) {
     db.exec(readFileSync('migrations/' + file + '.sql', 'utf8'));
   }
   const env = {
@@ -72,7 +72,7 @@ async function session(f) {
 
 test('OIDC login, replay prevention and revocable logout', async t => {
   const f = await fixture(t);
-  assert.equal((await f.send('/api/enterprises')).status, 401);
+  assert.equal((await f.send('/admin')).status, 401);
   assert.match(await (await f.send('/admin')).text(), /Teraland/);
   assert.equal((await f.send(f.callback)).status, 403);
   assert.equal((await f.send(f.callback + '&code=second', f.cookie)).status, 403);
@@ -138,7 +138,7 @@ test('simultaneous callbacks can exchange the same code only once', async t => {
 test('missing OIDC settings never confer access via legacy assertion headers', async t => {
   const f = await fixture(t);
   delete f.env.OIDC_CLIENT_SECRET;
-  const request = new Request(origin + '/api/enterprises', {
+  const request = new Request(origin + '/admin', {
     headers: { 'Cf-Access-Jwt-Assertion': 'untrusted', 'Cf-Access-Authenticated-User-Email': 'owner@example.test' },
   });
   assert.equal((await createAdminApp()(request, f.env)).status, 401);

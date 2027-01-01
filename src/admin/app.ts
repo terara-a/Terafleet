@@ -1,24 +1,10 @@
 import { authorize, clearLogin, finishLogin, issueSession, logout, startLogin, type AdminIdentity, type AuthEnv } from './oidc.ts';
-import { SetupStore } from './store.ts';
-import { AndroidManagementClient } from '../google/android-management.ts';
-import { ServiceAccountTokenProvider } from '../google/auth.ts';
-
-export interface AdminEnv extends AuthEnv {
-  ANDROID_MANAGEMENT_ENABLED?: string;
-  GOOGLE_CLOUD_PROJECT?: string;
-  GOOGLE_SERVICE_ACCOUNT_EMAIL?: string;
-  GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY?: string;
-}
+export type AdminEnv = AuthEnv;
 
 interface Dependencies {
   authorize?: (request: Request, env: AdminEnv) => Promise<AdminIdentity>;
-  api?: (env: AdminEnv) => Pick<AndroidManagementClient,
-    'listEnterprises' | 'createSignupUrl' | 'createEnterprise' | 'applyBaselinePolicy'>;
   now?: () => number;
 }
-
-const escape = (value: string) => value.replace(/[&<>"']/g,
-  c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
 function headers(nonce?: string): Headers {
   return new Headers({
@@ -33,11 +19,10 @@ function message(text: string, status = 200): Response {
   return new Response(text, { status, headers: h });
 }
 
-function page(content: string, scrubUrl = false): Response {
+function page(content: string): Response {
   const nonce = crypto.randomUUID();
   const h = headers(nonce); h.set('Content-Type', 'text/html; charset=utf-8');
-  return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Terafleet 管理</title>${scrubUrl
-    ? `<script nonce="${nonce}">history.replaceState(null,'','/admin/callback')</script>` : ''}<style nonce="${nonce}">
+  return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Terafleet 管理</title><style nonce="${nonce}">
     *{box-sizing:border-box}
     body{background:#edf3f5;color:#152d40;font:1rem/1.75 system-ui,sans-serif;margin:0;padding:clamp(1rem,8vh,6rem) 1rem}
     main{max-width:38rem;margin:auto;background:white;padding:clamp(1.25rem,5vw,3rem);border-radius:18px;box-shadow:0 12px 40px #1029360d;overflow-wrap:anywhere}
@@ -69,13 +54,6 @@ async function hash(state: string): Promise<string> {
     b => b.toString(16).padStart(2, '0')).join('');
 }
 
-function callbackValues(params: URLSearchParams): { state: string; token: string } | undefined {
-  const state = params.get('state');
-  const token = params.get('enterpriseToken');
-  if (params.getAll('state').length !== 1 || params.getAll('enterpriseToken').length !== 1
-    || !state || !/^[a-f0-9]{64}$/.test(state) || !token || token.length > 4096 || /\s/.test(token)) return;
-  return { state, token };
-}
 
 async function readForm(request: Request): Promise<URLSearchParams | undefined> {
   if (request.headers.get('Content-Type')?.split(';')[0].trim() !== 'application/x-www-form-urlencoded') return;
@@ -100,28 +78,13 @@ async function readForm(request: Request): Promise<URLSearchParams | undefined> 
 
 /** Dependencies are code-level test seams, never selected by a request or env bypass flag. */
 export function createAdminApp(deps: Dependencies = {}) {
-  const apiCache = new WeakMap<AdminEnv, AndroidManagementClient>();
   const now = deps.now ?? Date.now;
-  function api(env: AdminEnv) {
-    if (env.ANDROID_MANAGEMENT_ENABLED !== 'true') throw new Error('Android Management API disabled');
-    if (deps.api) return deps.api(env);
-    if (!env.GOOGLE_CLOUD_PROJECT || !env.GOOGLE_SERVICE_ACCOUNT_EMAIL ||
-        !env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY) throw new Error('Missing Google settings');
-    let client = apiCache.get(env);
-    if (!client) {
-      client = new AndroidManagementClient(env.GOOGLE_CLOUD_PROJECT,
-        new ServiceAccountTokenProvider({ clientEmail: env.GOOGLE_SERVICE_ACCOUNT_EMAIL,
-          privateKey: env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY }));
-      apiCache.set(env, client);
-    }
-    return client;
-  }
-
   return async (request: Request, env: AdminEnv): Promise<Response> => {
     try {
       const expectedOrigin = origin(env);
       const url = new URL(request.url);
       if (url.origin !== expectedOrigin) return message('Not found', 404);
+      if (url.pathname.startsWith('/dpc/')) return await device(request, env, url.pathname, now);
       if (request.method !== 'GET' && request.method !== 'POST') return message('Method not allowed', 405);
       if (request.method === 'POST' && (request.headers.get('Origin') !== expectedOrigin
         || request.headers.get('Sec-Fetch-Site') === 'cross-site')) return message('Forbidden', 403);
@@ -152,92 +115,86 @@ export function createAdminApp(deps: Dependencies = {}) {
         }
         return message('Unauthorized', 401);
       }
-      // Wrangler may retain secrets from an older deployment. Only an explicit flag enables Google.
-      const logoutForm = '<form method="post" action="/auth/logout"><button class="secondary">Terafleet からログアウト</button></form>';
-      if (env.ANDROID_MANAGEMENT_ENABLED !== 'true') {
-        if (request.method === 'GET' && url.pathname === '/admin') {
-          return page(`<h2>管理者としてログイン中</h2>
-            <p>Teraland で本人確認が完了しました。</p>
-            <section><h3>Android Management API</h3>
-            <p>Google 連携は無効です。組織の登録とポリシーの変更は停止しています。</p></section>
-            ${logoutForm}`);
-        }
-        return message('Google 連携は無効です。', 403);
-      }
-      const store = new SetupStore(env.SETUP_DB);
-
-      if (request.method === 'GET' && url.pathname === '/api/enterprises') {
-        const result = await api(env).listEnterprises({ pageToken: url.searchParams.get('pageToken') ?? undefined });
-        const h = headers(); h.set('Content-Type', 'application/json');
-        return new Response(JSON.stringify(result), { headers: h });
-      }
-
+      const db = env.SETUP_DB;
+      const sub = identity.sub;
+      const logoutForm = '<form method="post" action="/auth/logout"><button class="secondary">ログアウト</button></form>';
       if (request.method === 'GET' && url.pathname === '/admin') {
-        const state = await store.get();
-        return page(`${logoutForm}<p>登録状態: ${escape(state.status)}</p><p><a href="/api/enterprises">Google の Enterprise 一覧（読み取り）</a></p>${state.status === 'created'
-          ? `<p>Enterprise: ${escape(state.enterprise_name ?? '')}</p><p>固定ポリシーのアプリ一覧を仕事用 Chrome のみにします。既にこのポリシーを利用する端末には変更が反映されます。新たな端末登録は行いません。</p><form method="post" action="/admin/policy"><button>最小ポリシーを作成・更新</button></form>`
-          : `<p>Google の登録画面で規約・管理者を確認後、この管理画面で Enterprise 作成を確定します。</p><form method="post" action="/admin/signup"><button>Google の登録画面を準備</button></form>`}<p>creating / needs_review の場合は Google 側の結果を確認してください。登録の自動再試行は行いません。</p>`);
+        const profile = await db.prepare('SELECT * FROM dpc_profile WHERE admin_sub = ?').bind(sub)
+          .first<{ device_hash: string | null; expires_at: number; blocked: number; version: number;
+            result: string | null; reported_at: number | null }>();
+        const revoke = '<form method="post" action="/admin/revoke"><button class="secondary">通信認証を失効</button></form>';
+        const pending = profile && profile.expires_at > now();
+        return page(`<h2>仕事用プロファイル</h2><p>Terafleet 独自 DPC ・ 1 件まで</p>${profile?.device_hash
+          ? `<section><h3>登録済み ・ 設定 v${profile.version}</h3>
+            <p>画面キャプチャの制限：${profile.blocked ? '有効' : '無効'}</p>
+            <p>端末からの報告：${profile.result === 'ok' ? '適用済み' : profile.result === 'failed' ? '適用失敗' : '未報告'}
+            ${profile.reported_at ? new Date(profile.reported_at).toISOString() : ''}</p></section>
+            <form method="post" action="/admin/policy"><input type="hidden" name="version" value="${profile.version}">
+            <button>制限を${profile.blocked ? '解除' : '有効にする'}</button></form>
+            <p>仕事用アプリで同期すると反映されます。失効後も端末の設定は残ります。先に制限を解除して同期してください。</p>${revoke}`
+          : `<p>仕事用の Terafleet アプリに登録コードを入力してください。</p>
+            ${pending ? '<p>登録待ちです。再発行すると前のコードは無効になります。</p>' + revoke : ''}
+            <form method="post" action="/admin/code"><button>登録コードを発行</button></form>`}
+          <p><a href="/admin">状態を更新</a></p>${logoutForm}`);
       }
 
-      if (request.method === 'POST' && url.pathname === '/admin/signup') {
-        if (!await readForm(request)) return message('Invalid form', 400);
-        const state = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('');
-        const digest = await hash(state);
-        if (!await store.start(digest, identity.sub, now())) return message('Setup is already in progress or complete', 409);
-        try {
-          const callback = new URL('/admin/callback', expectedOrigin); callback.searchParams.set('state', state);
-          const signup = await api(env).createSignupUrl(callback.toString());
-          await store.awaiting(digest, signup.name);
-          return page(`<p>登録画面は 1 時間以内に使用してください。</p><p><a rel="noreferrer" href="${escape(signup.url)}">Google の登録画面へ進む</a></p>`);
-        } catch {
-          await store.cancelStart(digest);
-          return message('Signup preparation failed', 502);
-        }
+      if (request.method === 'POST' && url.pathname === '/admin/code') {
+        const code = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+        const issued = await db.prepare(`INSERT INTO dpc_profile(admin_sub,code_hash,expires_at) VALUES(?,?,?)
+          ON CONFLICT(admin_sub) DO UPDATE SET code_hash=excluded.code_hash, expires_at=excluded.expires_at
+          WHERE device_hash IS NULL`).bind(sub, await hash(code), now() + 600_000).run();
+        if (!issued.meta.changes) return message('登録済みです。', 409);
+        return page(`<h2>登録コード</h2><code>${code}</code><p>10 分間、1 回限り有効です。共有・保存しないでください。</p><a href="/admin">管理画面へ戻る</a>`);
       }
-
-      if (request.method === 'GET' && url.pathname === '/admin/callback') {
-        const input = callbackValues(url.searchParams);
-        if (!input) return message('Invalid callback', 400);
-        const state = await store.get();
-        if (state.status !== 'awaiting_signup' || state.state_hash !== await hash(input.state)
-          || state.admin_sub !== identity.sub || !state.expires_at || state.expires_at <= now()) {
-          return message('Signup state is invalid or expired', 409);
-        }
-        return page(`<p>Google の登録内容を使用して Enterprise を作成します。端末登録は行いません。</p><form method="post" action="/admin/enterprise"><input type="hidden" name="state" value="${escape(input.state)}"><input type="hidden" name="enterpriseToken" value="${escape(input.token)}"><button>Enterprise 作成を確定</button></form>`, true);
-      }
-
-      if (request.method === 'POST' && url.pathname === '/admin/enterprise') {
-        const form = await readForm(request);
-        const input = form && callbackValues(form);
-        if (!input) return message('Invalid signup confirmation', 400);
-        const digest = await hash(input.state);
-        // Validate local configuration before claiming the one-time operation.
-        const client = api(env);
-        if (!await store.claim(digest, identity.sub, now())) return message('Signup state is invalid or already used', 409);
-        try {
-          const state = await store.get();
-          if (!state.signup_name) throw new Error('Missing signup');
-          const enterprise = await client.createEnterprise(state.signup_name, input.token);
-          await store.complete(digest, enterprise.name);
-          return redirect('/admin');
-        } catch {
-          // A timeout can happen after Google created the enterprise. Never blindly retry.
-          await store.needsReview(digest);
-          return message('Enterprise creation outcome requires manual review; do not retry automatically', 502);
-        }
-      }
-
       if (request.method === 'POST' && url.pathname === '/admin/policy') {
-        if (!await readForm(request)) return message('Invalid form', 400);
-        const state = await store.get();
-        if (state.status !== 'created' || !state.enterprise_name) return message('Enterprise setup is incomplete', 409);
-        await api(env).applyBaselinePolicy(state.enterprise_name);
-        return page('<p>固定ポリシーを作成・更新しました。実機への登録や適用は確認していません。</p><p><a href="/admin">管理画面へ戻る</a></p>');
+        const version = (await readForm(request))?.get('version');
+        if (!version || !/^[1-9]\d{0,8}$/.test(version)) return message('Invalid version', 400);
+        const changed = await db.prepare(`UPDATE dpc_profile SET version=version+1, blocked=1-blocked,
+          result=NULL, reported_at=NULL WHERE admin_sub=? AND device_hash IS NOT NULL AND version=?`)
+          .bind(sub, Number(version)).run();
+        if (!changed.meta.changes) return message('管理画面を更新してください。', 409);
+        return redirect('/admin');
+      }
+      if (request.method === 'POST' && url.pathname === '/admin/revoke') {
+        await db.prepare('DELETE FROM dpc_profile WHERE admin_sub=?').bind(sub).run();
+        return redirect('/admin');
       }
       return message('Not found', 404);
     } catch {
-      // Do not log request URLs, claims, D1 rows, or upstream error bodies.
-      return message('Service unavailable; check configuration and setup state', 503);
+      return message('Service unavailable', 503);
     }
   };
+}
+
+// Device credentials never grant an admin session. No cookies or URL parameters.
+async function device(request: Request, env: AdminEnv, path: string, now: () => number) {
+  if (request.method !== 'POST') return message('Method not allowed', 405);
+  const key = request.headers.get('Authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
+  if (!key || !env.OIDC_ADMIN_SUB) return message('Unauthorized', 401);
+  const digest = await hash(key);
+  const db = env.SETUP_DB;
+  const sub = env.OIDC_ADMIN_SUB;
+  const form = await readForm(request);
+  if (!form) return message('Invalid form', 400);
+  if (path === '/dpc/enroll') {
+    const code = form.get('code');
+    if (!code || !/^[a-f0-9]{32}$/.test(code)) return message('Invalid code', 400);
+    const claimed = await db.prepare(`UPDATE dpc_profile SET code_hash=NULL, expires_at=NULL, device_hash=?
+      WHERE admin_sub=? AND code_hash=? AND expires_at>?`).bind(digest, sub, await hash(code), now()).run();
+    return claimed.meta.changes ? message('ok') : message('Unauthorized', 401);
+  }
+  if (path === '/dpc/policy') {
+    const policy = await db.prepare('SELECT version,blocked FROM dpc_profile WHERE admin_sub=? AND device_hash=?')
+      .bind(sub, digest).first();
+    return policy ? Response.json(policy, { headers: headers() }) : message('Unauthorized', 401);
+  }
+  if (path === '/dpc/report') {
+    const version = form.get('version');
+    const result = form.get('result');
+    if (!version || !/^[1-9]\d{0,8}$/.test(version) || (result !== 'ok' && result !== 'failed')) return message('Invalid report', 400);
+    const updated = await db.prepare(`UPDATE dpc_profile SET result=?,reported_at=?
+      WHERE admin_sub=? AND device_hash=? AND version=?`).bind(result, now(), sub, digest, Number(version)).run();
+    return updated.meta.changes ? message('ok') : message('Invalid credential or stale version', 409);
+  }
+  return message('Not found', 404);
 }

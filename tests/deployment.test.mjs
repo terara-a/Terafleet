@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { generateKeyPairSync } from 'node:crypto';
 import { mkdtempSync, readFileSync, writeFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -13,14 +12,8 @@ const deployment = {
   hostname: 'admin.example.test',
 };
 const oidc = { OIDC_CLIENT_ID: 'terafleet', OIDC_CLIENT_SECRET: 'test-secret', OIDC_ADMIN_SUB: 'admin-sub' };
-const google = {
-  GOOGLE_CLOUD_PROJECT: 'test-project',
-  GOOGLE_SERVICE_ACCOUNT_EMAIL: 'worker@example.test',
-  GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY: generateKeyPairSync('rsa', { modulusLength: 2048 })
-    .privateKey.export({ type: 'pkcs8', format: 'pem' }),
-};
 
-function run(t, overrides = {}, config = local, credentials = JSON.stringify(google), auth = oidc, enabled = 'true') {
+function run(t, overrides = {}, config = local, auth = oidc) {
   const cwd = mkdtempSync(join(tmpdir(), 'terafleet-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   writeFileSync(join(cwd, 'wrangler.jsonc'), JSON.stringify(config));
@@ -36,8 +29,6 @@ function run(t, overrides = {}, config = local, credentials = JSON.stringify(goo
       CLOUDFLARE_API_TOKEN: 'test-token',
       CLOUDFLARE_DEPLOYMENT_JSON: JSON.stringify({ ...deployment, ...overrides }),
       OIDC_SECRETS_JSON: JSON.stringify(auth),
-      GOOGLE_SECRETS_JSON: credentials,
-      ANDROID_MANAGEMENT_ENABLED: enabled,
     },
   });
   return { ...result, cwd };
@@ -47,14 +38,14 @@ test('uses the D1 output and keeps secrets separate from Wrangler configuration'
   const result = run(t);
   assert.equal(result.status, 0, result.stderr);
   const config = JSON.parse(readFileSync(join(result.cwd, 'wrangler.production.json')));
-  assert.deepEqual(config, { ...local, account_id: deployment.account_id, vars: { ANDROID_MANAGEMENT_ENABLED: 'true' },
+  assert.deepEqual(config, { ...local, account_id: deployment.account_id,
     d1_databases: [{ ...local.d1_databases[0], database_id: deployment.database_id }] });
   const path = join(result.cwd, 'worker-secrets.json');
   if (process.platform !== 'win32') assert.equal(statSync(path).mode & 0o777, 0o600);
   const secrets = JSON.parse(readFileSync(path));
   assert.equal(secrets.ADMIN_ORIGIN, 'https://admin.example.test');
   assert.equal(secrets.OIDC_ADMIN_SUB, oidc.OIDC_ADMIN_SUB);
-  assert.ok(secrets.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY === google.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY);
+  assert.deepEqual(secrets, { ADMIN_ORIGIN: 'https://admin.example.test', ...oidc });
 });
 
 const hostname = local.name + '.example.workers.dev';
@@ -73,7 +64,7 @@ for (const enabled of [false, true]) {
 
 test('refuses placeholder D1, alternate routes and malformed secrets without echoing inputs', t => {
   for (const result of [
-    run(t, {}, local, undefined, {}),
+    run(t, {}, local, {}),
     run(t, { workers_dev: true }),
     run(t, { hostname, workers_dev: 'false' }),
     run(t, { hostname: 'other.example.workers.dev', workers_dev: true }),
@@ -82,9 +73,6 @@ test('refuses placeholder D1, alternate routes and malformed secrets without ech
     run(t, { database_id: local.d1_databases[0].database_id }),
     run(t, {}, { ...local, workers_dev: true }),
     run(t, {}, { ...local, routes: ['*.example.test/*'] }),
-    run(t, {}, local, 'sensitive-invalid-json'),
-    run(t, {}, local, ''),
-    run(t, {}, local, '{}'),
   ]) {
     assert.equal(result.status, 1);
     assert.doesNotMatch(result.stderr + result.stdout, /sensitive-invalid-json|PRIVATE KEY|admin@example/);
@@ -92,14 +80,8 @@ test('refuses placeholder D1, alternate routes and malformed secrets without ech
   }
 });
 
-test('SSO deployment requires no Google secrets and omits stale keys unless explicitly enabled', t => {
-  for (const [flag, credentials] of [['', ''], ['false', JSON.stringify(google)], ['TRUE', 'invalid']]) {
-    const result = run(t, { hostname, workers_dev: true }, local, credentials, { ...oidc, OIDC_ADMIN_SUB: '' }, flag);
-    assert.equal(result.status, 0, result.stderr);
-    const config = JSON.parse(readFileSync(join(result.cwd, 'wrangler.production.json')));
-    const secrets = JSON.parse(readFileSync(join(result.cwd, 'worker-secrets.json')));
-    assert.equal(config.vars.ANDROID_MANAGEMENT_ENABLED, 'false');
-    assert.equal(secrets.OIDC_ADMIN_SUB, '');
-    assert.deepEqual(Object.keys(secrets).sort(), ['ADMIN_ORIGIN', ...Object.keys(oidc)].sort());
-  }
+test('initial deployment allows discovering the admin subject', t => {
+  const result = run(t, {}, local, { ...oidc, OIDC_ADMIN_SUB: '' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(readFileSync(join(result.cwd, 'worker-secrets.json'))).OIDC_ADMIN_SUB, '');
 });
