@@ -9,3 +9,4 @@ Android Management API を利用する MDM の PoC。実行先は Cloudflare Wor
 - [開発ガイド：ローカル環境の起動・検証、API 接続準備、Cloudflare への配置](docs/development.md)
 - [BYOD 仕事用プロファイル PoC の計画](docs/byod-poc-plan.md)
 - [管理画面の設定と Enterprise 登録](docs/admin-setup.md)
+- [個人用 BYOD 検証の学びと端末管理方式の比較](docs/byod-findings.md)

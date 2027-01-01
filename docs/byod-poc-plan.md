@@ -1,5 +1,7 @@
 # BYOD 仕事用プロファイル PoC の当面の計画
 
+[これまでの学びと方式比較](byod-findings.md) に、利用資格と初期登録枠の調査結果をまとめた。以下は Android Management API を利用できる場合の計画。独自 DPC は比較候補であり、移行は未決定。
+
 ## 目的と前提
 
 個人所有の Android 端末に、初期化せずに仕事用プロファイルを追加する。Android Management API と Google の Android Device Policy を使用し、管理側を TypeScript / Cloudflare Workers で実装する。個人用アプリ・写真・アカウントの保持を実機検証の条件とする。
@@ -45,6 +47,6 @@
 
 ## 現在の進捗
 
-段階 1 の API クライアントに加え、段階 2 の管理画面、Teraland OIDC 認証、D1 の登録状態、Enterprise 登録と固定の最小ポリシーを実装した。通信をモックしたテストとローカル環境で検証する。Google / Teraland の実認証、実際の Enterprise 作成・ポリシー変更、実機操作、Cloudflare へのデプロイは未実施。実機登録前の条件確認は引き続き必要。
+段階 1 の API クライアントに加え、段階 2 の管理画面、Teraland OIDC 認証、D1 の登録状態、Enterprise 登録と固定の最小ポリシーを実装した。通信をモックしたテストとローカル環境で検証する。Cloudflare D1 は作成済み。Google / Teraland の実認証、実際の Enterprise 作成・ポリシー変更、実機操作、Worker の本番動作は未検証。実機登録前の条件確認は引き続き必要。
 
 実装・検証の手順は [開発ガイド](development.md) を参照する。
