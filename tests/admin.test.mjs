@@ -44,7 +44,7 @@ test('admin is protected, GET is read-only and device API ignores browser sessio
   }
   const page = await send('/admin');
   assert.equal(page.headers.get('cache-control'), 'no-store');
-  assert.equal(page.headers.get('referrer-policy'), 'no-referrer');
+  assert.equal(page.headers.get('referrer-policy'), 'same-origin');
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/);
   assert.equal((await send('/admin/code', {}, { Origin: 'https://other.example.test' })).status, 403);
   assert.equal((await send('/admin/code', {}, { 'Sec-Fetch-Site': 'cross-site' })).status, 403);
@@ -107,4 +107,22 @@ test('worker routes device POSTs without a browser session and refuses malformed
   assert.equal(policy.status, 200);
   assert.equal(policy.headers.get('cache-control'), 'no-store');
   assert.equal((await request('report', new URLSearchParams({ version: '1', result: 'unknown' }))).status, 400);
+});
+
+test('admin forms require the exact origin and code responses suppress referrers', async t => {
+  const { env, send, sqlite } = fixture(t);
+  const path = '/admin/code';
+  const page = await send('/admin');
+  assert.match(await page.text(), /method="post" action="\/admin\/code"/);
+  for (const headers of [{}, { Origin: 'null' }]) {
+    const request = new Request(env.ADMIN_ORIGIN + path, {
+      method: 'POST', headers: { ...headers, 'Sec-Fetch-Site': 'same-origin' },
+    });
+    assert.equal((await worker.fetch(request, env)).status, 403);
+  }
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM dpc_profile').get().n, 0);
+  const result = await send(path, {}, { 'Sec-Fetch-Site': 'same-origin' });
+  assert.equal(result.status, 200);
+  assert.equal(result.headers.get('referrer-policy'), 'no-referrer');
+  assert.equal(result.headers.get('cache-control'), 'no-store');
 });

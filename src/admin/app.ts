@@ -33,9 +33,10 @@ function message(text: string, status = 200): Response {
   return new Response(text, { status, headers: h });
 }
 
-function page(content: string): Response {
+function page(content: string, referrerPolicy: 'no-referrer' | 'same-origin' = 'no-referrer'): Response {
   const nonce = crypto.randomUUID();
   const h = headers(nonce); h.set('Content-Type', 'text/html; charset=utf-8');
+  h.set('Referrer-Policy', referrerPolicy);
   return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Terafleet 管理</title><style nonce="${nonce}">
     *{box-sizing:border-box}
     body{background:#edf3f5;color:#152d40;font:1rem/1.75 system-ui,sans-serif;margin:0;padding:clamp(1rem,8vh,6rem) 1rem}
@@ -150,6 +151,7 @@ export function createAdminApp(deps: Dependencies = {}) {
             result: string | null; reported_at: number | null }>();
         const revoke = '<form method="post" action="/admin/revoke"><button class="secondary">通信認証を失効</button></form>';
         const pending = profile && profile.expires_at > now();
+        // no-referrer では同一オリジンへのフォーム POST でも Origin が null になる。
         return page(`<h2>仕事用プロファイル</h2><p>Terafleet 独自 DPC ・ 1 件まで</p>${profile?.device_hash
           ? `<section><h3>登録済み ・ 設定 v${profile.version}</h3>
             <p>画面キャプチャの制限：${profile.blocked ? '有効' : '無効'}</p>
@@ -168,7 +170,7 @@ export function createAdminApp(deps: Dependencies = {}) {
             <p>かばんマーク付きの Terafleet で接続先を確認し、この画面に戻ってコードを発行します。</p>
             ${pending ? '<p>登録待ちです。再発行すると前のコードは無効になります。</p>' + revoke : ''}
             <form method="post" action="/admin/code"><button>登録コードを発行</button></form>`}
-          <p><a href="/admin">状態を更新</a></p>${logoutForm}`);
+          <p><a href="/admin">状態を更新</a></p>${logoutForm}`, 'same-origin');
       }
 
       if (request.method === 'POST' && url.pathname === '/admin/code') {
