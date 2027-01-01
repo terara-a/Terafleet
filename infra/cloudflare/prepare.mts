@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createPrivateKey } from 'node:crypto';
 
-function prepare() {
+async function prepare() {
   const config = JSON.parse(readFileSync('wrangler.jsonc', 'utf8'));
   const input = JSON.parse(process.env.CLOUDFLARE_DEPLOYMENT_JSON!);
   const google = JSON.parse(process.env.GOOGLE_SECRETS_JSON!);
@@ -25,6 +25,29 @@ function prepare() {
       createPrivateKey(google.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY).asymmetricKeyType !== 'rsa') {
     throw new Error();
   }
+  // 旧形式の独自ドメイン用出力には workers_dev がない。
+  const workersHost = input.hostname.endsWith('.workers.dev');
+  if (input.hostname === 'workers.dev' ||
+      ((workersHost || 'workers_dev' in input) && typeof input.workers_dev !== 'boolean') ||
+      (input.workers_dev && !workersHost)) throw new Error();
+  if (workersHost) {
+    const [worker, subdomain, ...suffix] = input.hostname.split('.');
+    if (worker !== config.name || suffix.join('.') !== 'workers.dev' ||
+        !/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(subdomain)) throw new Error();
+    if (input.workers_dev) {
+      // Wrangler はアカウントに登録済みのホストで公開する。Access の対象と照合する。
+      const token = process.env.CLOUDFLARE_API_TOKEN;
+      if (!token) throw new Error();
+      const response = await fetch(
+        `https://api.cloudflare.com/client/v4/accounts/${input.account_id}/workers/subdomain`,
+        { headers: { Authorization: `Bearer ${token}` }, redirect: 'error', signal: AbortSignal.timeout(10000) },
+      );
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      if (data.success !== true || data.result?.subdomain !== subdomain) throw new Error();
+      config.workers_dev = true;
+    }
+  }
   config.account_id = input.account_id;
   db.database_id = input.database_id;
   const secrets = {
@@ -44,9 +67,9 @@ function prepare() {
 }
 
 try {
-  prepare();
+  await prepare();
 } catch {
   // JSON や鍵のパースエラーには入力の一部が含まれ得る。
-  console.error('配置設定、Google 認証情報、出力ファイルの有無を確認してください。');
+  console.error('配置設定、workers.dev の登録と読み取り権限、Google 認証情報、出力ファイルの有無を確認してください。');
   process.exitCode = 1;
 }

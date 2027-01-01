@@ -73,7 +73,12 @@ const page = await client.listEnterprises();
 
 ### Terraform と GitHub Actions による初回配置
 
-Terraform が専用 D1、管理者本人だけを許可する Access アプリ、Workers Custom Domain（DNS と証明書を含む）を管理します。Wrangler が Worker と D1 マイグレーションを管理します。Google Cloud の構築、Zero Trust のチームとログイン方法、Cloudflare のゾーンは事前準備です。専用の未使用ホストを選び、同名の Worker・D1、既存の DNS レコード、競合する Access ルールがないことを確認してください。既存環境にはそのまま適用しないでください。
+PoC には無料の `workers.dev` を使えます。独自ドメインとゾーン ID は不要です。Terraform で専用 D1 と本人限定の Access アプリを作成し、Wrangler で Worker と D1 マイグレーションを配置します。Google Cloud、Cloudflare Zero Trust のチームとログイン方法を先に準備します。同名の Worker・D1 や競合する Access ルールがある場合は、既存環境への影響を確認してください。
+
+次のどちらかを選びます。
+
+- **workers.dev** は Cloudflare の Workers & Pages で [アカウントのサブドメイン](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/) を設定します。例えば `example.workers.dev` なら tfvars に `workers_subdomain = "example"` を指定します。Worker 名から管理ホスト `terafleet-poc.example.workers.dev` が決まります。`hostname` と `zone_id` は省略します。
+- **独自ドメイン** は Cloudflare 管理のゾーンで未使用のホストを選び、`hostname` と `zone_id` の両方を指定します。`workers_subdomain` は省略します。Terraform の Custom Domain が DNS と証明書を管理します。
 
 **1. 公開前の準備**
 
@@ -91,7 +96,7 @@ terraform -chdir=infra/cloudflare test
 
 **2. D1 と Access の作成**
 
-対象アカウントの D1、Access アプリとポリシー、Workers Custom Domain の管理に必要な権限を持つ Terraform 用トークンを環境変数 `CLOUDFLARE_API_TOKEN` に安全に注入します。対象ゾーンとアカウントを限定します。
+対象アカウントの D1、Access アプリとポリシー、独自ドメイン利用時のみ Workers Custom Domain の管理に必要な権限を持つ Terraform 用トークンを環境変数 `CLOUDFLARE_API_TOKEN` に安全に注入します。対象アカウントと、該当する場合はゾーンを限定します。
 
 ```sh
 terraform -chdir=infra/cloudflare plan -out=initial.tfplan
@@ -104,7 +109,7 @@ apply の前に追加が D1 と Access の2件だけであることを確認し�
 
 GitHub の Environment `production` を main のみ許可する設定で作り、承認者を設定します。次の Environment secrets を登録します。
 
-- `CLOUDFLARE_API_TOKEN` は対象アカウントの Workers Scripts と D1 の編集用です。Terraform 用とは分けます。
+- `CLOUDFLARE_API_TOKEN` は対象アカウントの Workers Scripts と D1 の編集用です。Terraform 用とは分けます。workers.dev 公開時はアカウントのサブドメイン取得（GET /accounts/{account_id}/workers/subdomain）にも使います。登録値と Access の対象が一致しなければマイグレーション前に停止します。
 - `CLOUDFLARE_DEPLOYMENT_JSON` は Terraform の出力です。GitHub CLI で端末に表示せず渡せます。
 - `GOOGLE_SECRETS_JSON` は [管理画面の設定](admin-setup.md) の `GOOGLE_CLOUD_PROJECT`、`GOOGLE_SERVICE_ACCOUNT_EMAIL`、`GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY` をキーとする JSON オブジェクトです。PKCS#8 PEM の改行は JSON 内で `\n` と表現します。鍵は Terraform に渡しません。
 
@@ -124,6 +129,17 @@ terraform -chdir=infra/cloudflare plan -out=publish.tfplan
 terraform -chdir=infra/cloudflare apply publish.tfplan
 ```
 
-apply 前に Custom Domain の追加だけであることを確認します。未認証で /admin と /api/enterprises にアクセスできないこと、本人でログイン後に管理画面と読み取り専用の Enterprise 一覧が開くことを確認します。登録とポリシー変更は別操作です。
+**apply 前に** 選択した方式と plan が一致することを確認し、次の手順で公開します。
 
-通常のコード更新は Actions の手動実行だけで行えます。Terraform の出力変更時は Environment secret を更新して再配置します。ホスト変更や Access の入れ替え時は先に `publish_domain = false` で接続を解除し、保護を確認してから再接続します。緊急時も同様に Custom Domain だけを外し、D1 と Access を維持します。
+- **workers.dev** は公開フラグを含む deployment 出力だけが変わります。apply 後、手順3の gh コマンドで `CLOUDFLARE_DEPLOYMENT_JSON` を更新し、Actions を再実行します。Wrangler がこの時点で workers.dev を有効化します。プレビュー URL は無効のままです。
+- **独自ドメイン** は Custom Domain の追加だけです。apply でホストが接続されます。
+
+[Cloudflare Access のホスト保護](https://developers.cloudflare.com/workers/configuration/cloudflare-access/) を確認します。未認証で /admin と /api/enterprises にアクセスできないこと、本人でログイン後に管理画面と読み取り専用の Enterprise 一覧が開くことを確認します。登録とポリシー変更は別操作です。
+
+通常のコード更新は Actions の手動実行だけで行えます。Terraform の出力変更時は Environment secret を更新して再配置します。
+
+**公開停止と切り替え**
+
+- workers.dev の緊急停止時は Cloudflare の Worker の Settings → Domains & Routes で workers.dev を無効化し、再配置を止めます。`publish_domain = false` に戻して plan と apply を行い、手順3の secret 更新と再配置まで完了します。古い secret のまま再配置すると再公開されます。
+- 独自ドメインは `publish_domain = false` で Custom Domain だけが削除されることを確認して apply します。
+- ホストや方式の変更時は、まず旧ホストの公開を停止して到達できないことを確認します。D1 を維持し、非公開のまま新ホストの Access を準備し、手順3からやり直します。
