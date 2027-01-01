@@ -1,7 +1,8 @@
+import { createHash } from 'node:crypto';
 import { checkDeployment } from '../infra/cloudflare/check-deployment.mts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync, rmSync, statSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -14,9 +15,11 @@ const deployment = {
 };
 const oidc = { OIDC_CLIENT_ID: 'terafleet', OIDC_CLIENT_SECRET: 'test-secret', OIDC_ADMIN_SUB: 'admin-sub' };
 
-function run(t, overrides = {}, config = local, auth = oidc) {
+function run(t, overrides = {}, config = local, auth = oidc, version = '') {
   const cwd = mkdtempSync(join(tmpdir(), 'terafleet-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  mkdirSync(join(cwd, 'dist'));
+  writeFileSync(join(cwd, 'dist/terafleet.apk'), 'abc');
   writeFileSync(join(cwd, 'wrangler.jsonc'), JSON.stringify(config));
   writeFileSync(join(cwd, 'mock.mjs'), `
     globalThis.fetch = async (url, options) => {
@@ -27,6 +30,7 @@ function run(t, overrides = {}, config = local, auth = oidc) {
   `);
   const result = spawnSync(process.execPath, ['--import', './mock.mjs', resolve('infra/cloudflare/prepare.mts')], {
     cwd, encoding: 'utf8', env: {
+      DPC_VERSION: version,
       CLOUDFLARE_API_TOKEN: 'test-token',
       CLOUDFLARE_DEPLOYMENT_JSON: JSON.stringify({ ...deployment, ...overrides }),
       OIDC_SECRETS_JSON: JSON.stringify(auth),
@@ -99,16 +103,44 @@ test('public deployment requires healthy runtime and protected admin', async t =
   const origin = 'https://' + hostname;
   let verified = true;
   let status = 401;
+  let apkStatus = 401;
   const request = t.mock.method(globalThis, 'fetch', async (url, options) => {
     assert.equal(options.redirect, 'error');
     if (url === origin + '/health') return Response.json({ runtime: 'cloudflare-workers', rsaSha256: verified });
+    if (url === origin + '/admin/terafleet.apk') return new Response(null, { status: apkStatus });
     assert.equal(url, origin + '/admin');
     return new Response(null, { status });
   });
   assert.match(await checkDeployment(origin, true, 1), /401/);
-  assert.equal(request.mock.callCount(), 2);
+  assert.equal(request.mock.callCount(), 3);
+  apkStatus = 200;
+  await assert.rejects(checkDeployment(origin, true, 1), /terafleet.apk/);
   status = 200;
   await assert.rejects(checkDeployment(origin, true, 1), /\/admin/);
   verified = false;
   await assert.rejects(checkDeployment(origin, true, 1), /\/health/);
+});
+
+test('only a versioned build enables Worker-first assets and metadata', t => {
+  const version = '0.1 (72002)';
+  const result = run(t, {}, local, oidc, version);
+  assert.equal(result.status, 0, result.stderr);
+  const config = JSON.parse(readFileSync(join(result.cwd, 'wrangler.production.json')));
+  assert.deepEqual(config.assets, { directory: 'dist/dpc-assets', binding: 'ASSETS', run_worker_first: true });
+  assert.equal(readFileSync(join(result.cwd, config.assets.directory, 'admin/terafleet.apk'), 'utf8'), 'abc');
+  assert.deepEqual(config.vars.DPC, { version, size: 3, sha256: createHash('sha256').update('abc').digest('hex') });
+  assert.equal(run(t, {}, local, oidc, '<invalid>').status, 1);
+  assert.equal(run(t, {}, { ...local, assets: { directory: 'dist' } }).status, 1);
+});
+
+test('CI skips missing signing secrets but fails on partial configuration', () => {
+  const build = env => spawnSync('bash', ['android/build-ci.sh'], { encoding: 'utf8', env });
+  const skipped = build({});
+  assert.equal(skipped.status, 0);
+  assert.match(skipped.stdout, /::warning::/);
+  for (const key of ['DPC_KEYSTORE_BASE64', 'DPC_KEYSTORE_PASSWORD']) {
+    const result = build({ [key]: 'synthetic-value' });
+    assert.equal(result.status, 1);
+    assert.doesNotMatch(result.stdout + result.stderr, /synthetic-value/);
+  }
 });

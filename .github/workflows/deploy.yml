@@ -28,8 +28,16 @@ jobs:
       - run: npm test
       - run: npm run typecheck
       - run: npm run build
+      - name: Build and verify signed DPC
+        id: dpc
+        env:
+          DPC_KEYSTORE_BASE64: ${{ secrets.DPC_KEYSTORE_BASE64 }}
+          DPC_KEYSTORE_PASSWORD: ${{ secrets.DPC_KEYSTORE_PASSWORD }}
+          CLOUDFLARE_DEPLOYMENT_JSON: ${{ secrets.CLOUDFLARE_DEPLOYMENT_JSON }}
+        run: bash android/build-ci.sh
       - name: Apply D1 migrations and deploy
         env:
+          DPC_VERSION: ${{ steps.dpc.outputs.version }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_DEPLOYMENT_JSON: ${{ secrets.CLOUDFLARE_DEPLOYMENT_JSON }}
           OIDC_SECRETS_JSON: ${{ secrets.OIDC_SECRETS_JSON }}

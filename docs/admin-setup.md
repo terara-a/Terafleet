@@ -29,7 +29,7 @@ HTTPS の管理用オリジン、Teraland OIDC、D1 を使います。秘密情�
 ## Teraland での登録とログイン
 
 1. [Teraland の静的クライアント登録](https://teraland.terara-a.workers.dev/admin/clients/new) をマスターアカウントで開きます。クライアント ID は例として `terafleet-poc`、リダイレクト URI は `https://terafleet-poc.terara-a.workers.dev/auth/callback` です。別ホストの場合は管理オリジンに `/auth/callback` を付けて完全一致で登録します。
-2. 一度だけ表示されるシークレットを安全に保管し、[開発ガイド](development.md) の GitHub Environment secret に OIDC の3項目を JSON で設定します。管理者の sub が不明なら `OIDC_ADMIN_SUB` に空文字列を明示します。
+2. 一度だけ表示されるシークレットを安全に保管し、[開発ガイド](development.md) の Repository secret `OIDC_SECRETS_JSON` に OIDC の3項目を JSON で設定します。管理者の sub が不明なら `OIDC_ADMIN_SUB` に空文字列を明示します。
 3. 公開後に `/admin` のログインリンクから本人のアカウントで認証します。空文字設定では署名検証済みの自分の sub だけを表示して 403 を返します。管理セッションは発行しません。自分で確認した Teraland の sub を文字列で設定し直し、Actions で再配置します。Google の sub、メールアドレス、他人から送られた値は使いません。
 4. 再度ログインし、本人だけが管理画面を開けることを確認します。ログアウト後は管理画面が 401 を返すことを確認します。Terafleet のログアウト後も Teraland の SSO セッションは残ります。共有端末では Teraland 側でもログアウトしてください。
 
