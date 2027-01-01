@@ -83,15 +83,16 @@ export async function finishLogin(request: Request, env: AuthEnv, now: number) {
     .bind(await digest(binding(env) + state + verifier), now).run();
   if (claim.meta.changes !== 1) throw new Error();
 
+  // Workers は redirect: 'error' 非対応。転送先にはコードやシークレットを送らない。
   const token = await fetch(issuer + '/token', {
-    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
+    method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(8000),
     body: new URLSearchParams({
       grant_type: 'authorization_code', code, code_verifier: verifier,
       redirect_uri: env.ADMIN_ORIGIN + '/auth/callback',
       client_id: env.OIDC_CLIENT_ID, client_secret: env.OIDC_CLIENT_SECRET,
     }),
   });
-  if (!token.ok) throw new Error();
+  if (token.status !== 200) throw new Error();
   const { id_token } = await token.json<{ id_token?: string }>();
   if (typeof id_token !== 'string' || id_token.length > 16384) throw new Error();
   const { payload } = await jwtVerify(id_token, keys, {

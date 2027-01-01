@@ -48,7 +48,7 @@ async function fixture(t, claims = {}, signing = key, admin = "owner") {
     if (String(url) === issuer + '/jwks') return Response.json({ keys: [jwk] });
     assert.equal(String(url), issuer + '/token');
     count++;
-    assert.equal(init.redirect, 'error');
+    assert.equal(init.redirect, 'manual');
     assert.equal(init.body.get('client_secret'), env.OIDC_CLIENT_SECRET);
     assert.equal(init.body.get('redirect_uri'), origin + '/auth/callback');
     assert.equal(createHash('sha256').update(init.body.get('code_verifier')).digest('base64url'), params.get('code_challenge'));
@@ -145,4 +145,17 @@ test('missing OIDC settings never confer access via legacy assertion headers', a
   assert.equal((await f.send('/auth/login')).status, 503);
   assert.equal((await f.send(f.callback, f.cookie)).status, 403);
   assert.equal(f.count(), 0);
+});
+
+test('token endpoint redirects never issue a session or forward credentials', async t => {
+  const f = await fixture(t);
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    calls.push([String(url), init.redirect]);
+    return Response.redirect('https://other.example.test/', 307);
+  });
+  const result = await f.send(f.callback, f.cookie);
+  assert.deepEqual(calls, [[issuer + '/token', 'manual']]);
+  assert.equal(result.status, 403);
+  assert.doesNotMatch(result.headers.get('Set-Cookie'), /session/);
 });
