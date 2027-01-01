@@ -18,7 +18,7 @@
 - `src/worker.ts` が入口。`/health` は検証用、`/admin` と管理操作は Teraland OIDC の本人限定セッションを検証する。ローカル用の認証バイパスは設けない。
 - android/ の独自 DPC は仕事用プロファイルの Profile Owner 専用。端末側の /dpc/ はブラウザーと別の認証を使う。
 - D1 の dpc_profile にコードと端末資格情報のハッシュ、制限と適用報告を保存する。過去の setup_state は参照しない。
-- /dpc/ の本文・Authorization、OIDC の query、秘密情報をログに残さない。実機登録・本番デプロイは未検証。
+- /dpc/ の本文・Authorization、OIDC の query、秘密情報をログに残さない。初期 PoC で実機登録、仕事用のスクリーンショット禁止・許可と個人領域への非干渉を確認済み。自動同期の検証項目は開発ガイドを参照。
 
 ## 開発時の参照先と注意点
 

@@ -17,7 +17,7 @@ const seconds = Math.floor(start / 1000);
 async function fixture(t, claims = {}, signing = key, admin = "owner") {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  for (const file of ['0001_setup', '0002_admin_auth', '0003_dpc']) {
+  for (const file of ['0001_setup', '0002_admin_auth', '0003_dpc', '0004_sync']) {
     db.exec(readFileSync('migrations/' + file + '.sql', 'utf8'));
   }
   const env = {
@@ -25,7 +25,8 @@ async function fixture(t, claims = {}, signing = key, admin = "owner") {
     SETUP_DB: { prepare(sql) {
       const statement = db.prepare(sql);
       return { first: () => statement.get(), bind(...args) {
-        return { run: () => ({ meta: statement.run(...args) }), first: () => statement.get(...args) };
+        return { run: () => ({ meta: statement.run(...args) }), first: () => statement.get(...args),
+          all: () => ({ results: statement.all(...args) }) };
       } };
     } },
   };

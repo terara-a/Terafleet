@@ -9,12 +9,14 @@ import worker from '../src/worker.ts';
 function fixture(t) {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(readFileSync(new URL('../migrations/0003_dpc.sql', import.meta.url), 'utf8'));
+  sqlite.exec(readFileSync(new URL('../migrations/0004_sync.sql', import.meta.url), 'utf8'));
   t.after(() => sqlite.close());
   const db = { prepare(sql) {
     let args = [];
     return {
       bind(...values) { args = values; return this; },
       async first() { return sqlite.prepare(sql).get(...args) ?? null; },
+      async all() { return { results: sqlite.prepare(sql).all(...args) }; },
       async run() { const result = sqlite.prepare(sql).run(...args); return { meta: { changes: Number(result.changes) } }; },
     };
   } };
@@ -125,4 +127,48 @@ test('admin forms require the exact origin and code responses suppress referrers
   assert.equal(result.status, 200);
   assert.equal(result.headers.get('referrer-policy'), 'no-referrer');
   assert.equal(result.headers.get('cache-control'), 'no-store');
+});
+
+test('migration preserves credentials, policy, report and pending enrollment', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec(readFileSync('migrations/0003_dpc.sql', 'utf8'));
+  db.exec(`INSERT INTO dpc_profile(admin_sub, device_hash, version, blocked, result, reported_at)
+    VALUES('one','synthetic',7,1,'ok',123);
+    INSERT INTO dpc_profile(admin_sub,code_hash,expires_at) VALUES('two','pending',456)`);
+  const rows = () => db.prepare('SELECT * FROM dpc_profile ORDER BY admin_sub').all().map(row => ({ ...row }));
+  const before = rows();
+  db.exec(readFileSync('migrations/0004_sync.sql', 'utf8'));
+  assert.deepEqual(rows(), before.map(row => ({ ...row, last_sync_at: row.reported_at })));
+});
+
+test('sync freshness survives policy changes and history records transitions only', async t => {
+  const { send, issue, device, sqlite, expire, env } = fixture(t);
+  const code = await issue();
+  await device('enroll', { code });
+  const page = async () => (await send('/admin')).text();
+  assert.match(await page(), /初回報告待ち/);
+  assert.match(await page(), /スクリーンショットを禁止する/);
+  await device('report', { version: 1, result: 'ok' });
+  expire();
+  await device('report', { version: 1, result: 'ok' });
+  await send('/admin/policy', { version: 1 });
+  assert.match(await page(), /反映待ち[\s\S]*最近の報告あり[\s\S]*スクリーンショットを許可する/);
+  for (let i = 0; i < 5; i++) expire();
+  await device('report', { version: 1, result: 'ok' });
+  await device('report', { version: 2, result: 'ok' }, 'b'.repeat(64));
+  assert.match(await page(), /45分以上/);
+  assert.equal(sqlite.prepare('SELECT last_sync_at FROM dpc_profile').get().last_sync_at, 1_800_000_600_000);
+  await device('report', { version: 2, result: 'failed' });
+  await device('report', { version: 2, result: 'ok' });
+  await send('/admin/revoke', {});
+  const events = sqlite.prepare('SELECT * FROM dpc_history ORDER BY id').all();
+  assert.deepEqual(events.map(e => e.event), ['code', 'enroll', 'ok', 'policy', 'failed', 'ok', 'revoke']);
+  assert.ok(!JSON.stringify(events).includes(code));
+  assert.match(await page(), /通信認証失効[\s\S]*適用成功[\s\S]*適用失敗/);
+  env.OIDC_ADMIN_SUB = 'other';
+  assert.doesNotMatch(await page(), /適用成功/);
+  for (let i = 0; i < 55; i++) await issue();
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM dpc_history WHERE admin_sub='other'").get().n, 50);
+  assert.equal((await page()).match(/登録コード発行/g).length, 20);
 });

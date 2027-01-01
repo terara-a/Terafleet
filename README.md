@@ -2,7 +2,7 @@
 
 個人所有の Android 端末の仕事用プロファイルを独自 DPC で管理する PoC です。Java の Android アプリと TypeScript の Cloudflare Workers を組み合わせ、Teraland OIDC で管理者を認証します。
 
-管理者 1 人につき 1 件の登録、画面キャプチャ制限の手動同期と結果報告に対応します。Android Management API は使いません。実機での動作は未検証です。
+独自 DPC の初期 PoC では、実機で仕事用プロファイルの作成、端末登録、スクリーンショットの禁止と許可、個人領域に影響しないことを確認しました。管理者 1 人につき 1 件を管理し、自動・手動同期と適用結果の報告に対応します。Android Management API は使いません。
 
 ## ドキュメント
 
