@@ -1,17 +1,18 @@
-import { base64url, createRemoteJWKSet, jwtVerify } from 'jose';
+import { base64url, customFetch, createRemoteJWKSet, jwtVerify } from 'jose';
 
 export interface AuthEnv {
   ADMIN_ORIGIN: string;
   OIDC_CLIENT_ID: string;
   OIDC_CLIENT_SECRET: string;
   OIDC_ADMIN_SUB: string;
+  TERALAND?: Fetcher;
   SETUP_DB: D1Database;
 }
 
 export interface AdminIdentity { sub: string }
 
 const issuer = 'https://teraland.terara-a.workers.dev';
-const keys = createRemoteJWKSet(new URL('/jwks', issuer), { timeoutDuration: 8000 });
+const publicKeys = createRemoteJWKSet(new URL('/jwks', issuer), { timeoutDuration: 8000 });
 const loginCookie = '__Host-terafleet-login';
 const sessionCookie = '__Host-terafleet-session';
 const loginSeconds = 300;
@@ -69,22 +70,32 @@ export async function startLogin(env: AuthEnv, response: Response, now: number) 
   return response;
 }
 
-export async function finishLogin(request: Request, env: AuthEnv, now: number) {
+export type LoginStage = 'callback' | 'cookie' | 'state' | 'token' | 'client' | 'grant' | 'jwks' | 'claims';
+
+export async function finishLogin(request: Request, env: AuthEnv, now: number, stage: (value: LoginStage) => void) {
   const params = new URL(request.url).searchParams;
   const verifier = cookie(request, loginCookie);
   const state = params.get('state');
   const code = params.get('code');
-  if (!verifier || !state || !/^[A-Za-z0-9_-]{43}$/.test(state) || !code || code.length > 4096 ||
+  if (!verifier) {
+    stage('cookie');
+    throw new Error();
+  }
+  if (!state || !/^[A-Za-z0-9_-]{43}$/.test(state) || !code || code.length > 4096 ||
       params.has('error') || params.getAll('state').length !== 1 || params.getAll('code').length !== 1 ||
       (params.has('iss') && (params.getAll('iss').length !== 1 || params.get('iss') !== issuer))) throw new Error();
 
+  stage('state');
   const claim = await env.SETUP_DB.prepare(
     "DELETE FROM admin_auth WHERE kind = 'login' AND digest = ? AND expires_at > ?")
     .bind(await digest(binding(env) + state + verifier), now).run();
   if (claim.meta.changes !== 1) throw new Error();
 
   // Workers は redirect: 'error' 非対応。転送先にはコードやシークレットを送らない。
-  const token = await fetch(issuer + '/token', {
+  stage('token');
+  const service = env.TERALAND;
+  const send = service ? service.fetch.bind(service) : fetch;
+  const token = await send(issuer + '/token', {
     method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(8000),
     body: new URLSearchParams({
       grant_type: 'authorization_code', code, code_verifier: verifier,
@@ -92,9 +103,23 @@ export async function finishLogin(request: Request, env: AuthEnv, now: number) {
       client_id: env.OIDC_CLIENT_ID, client_secret: env.OIDC_CLIENT_SECRET,
     }),
   });
-  if (token.status !== 200) throw new Error();
+  if (token.status !== 200) {
+    if (token.status === 401) stage('client');
+    if (token.status === 400) stage('grant');
+    throw new Error();
+  }
   const { id_token } = await token.json<{ id_token?: string }>();
   if (typeof id_token !== 'string' || id_token.length > 16384) throw new Error();
+  stage('claims');
+  const keys = service ? createRemoteJWKSet(new URL('/jwks', issuer), {
+    timeoutDuration: 8000,
+    [customFetch]: async (url, options) => {
+      stage('jwks');
+      const response = await service.fetch(url, options);
+      if (response.status === 200) stage('claims');
+      return response;
+    },
+  }) : publicKeys;
   const { payload } = await jwtVerify(id_token, keys, {
     issuer, audience: env.OIDC_CLIENT_ID, algorithms: ['RS256'], maxTokenAge: '5m', clockTolerance: 10,
     requiredClaims: ['exp', 'iat', 'sub', 'nonce'], currentDate: new Date(now),

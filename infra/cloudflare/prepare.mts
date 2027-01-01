@@ -40,6 +40,7 @@ async function prepare() {
       config.workers_dev = true;
     }
   }
+  config.services = [{ binding: 'TERALAND', service: 'teraland' }];
   config.account_id = input.account_id;
   db.database_id = input.database_id;
   const secrets = {

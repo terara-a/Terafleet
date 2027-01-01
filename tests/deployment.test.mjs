@@ -39,7 +39,7 @@ test('uses the D1 output and keeps secrets separate from Wrangler configuration'
   const result = run(t);
   assert.equal(result.status, 0, result.stderr);
   const config = JSON.parse(readFileSync(join(result.cwd, 'wrangler.production.json')));
-  assert.deepEqual(config, { ...local, account_id: deployment.account_id,
+  assert.deepEqual(config, { ...local, services: [{ binding: 'TERALAND', service: 'teraland' }], account_id: deployment.account_id,
     d1_databases: [{ ...local.d1_databases[0], database_id: deployment.database_id }] });
   const path = join(result.cwd, 'worker-secrets.json');
   if (process.platform !== 'win32') assert.equal(statSync(path).mode & 0o777, 0o600);
