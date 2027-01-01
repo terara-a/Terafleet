@@ -70,3 +70,60 @@ const page = await client.listEnterprises();
 ## Cloudflare への配置
 
 配置前に [管理画面の設定・ログ保護・登録手順](admin-setup.md) を確認してください。`wrangler.jsonc` の D1 ID はローカル検証用のプレースホルダーです。実環境は別の Git 対象外の設定を用意し、HTTPS のルート・Access・シークレット・D1 を設定します。このリポジトリのセットアップコマンドは外部リソースを作成せず、デプロイも行いません。
+
+### Terraform と GitHub Actions による初回配置
+
+Terraform が専用 D1、管理者本人だけを許可する Access アプリ、Workers Custom Domain（DNS と証明書を含む）を管理します。Wrangler が Worker と D1 マイグレーションを管理します。Google Cloud の構築、Zero Trust のチームとログイン方法、Cloudflare のゾーンは事前準備です。専用の未使用ホストを選び、同名の Worker・D1、既存の DNS レコード、競合する Access ルールがないことを確認してください。既存環境にはそのまま適用しないでください。
+
+**1. 公開前の準備**
+
+Terraform 1.7 以上を使います。コマンドはリポジトリ直下で実行します。設定の読み込みに使う `wrangler.jsonc` はコメントや末尾カンマなしの JSON に保ちます。
+
+```sh
+cp infra/cloudflare/terraform.tfvars.example infra/cloudflare/terraform.tfvars
+terraform -chdir=infra/cloudflare init
+terraform -chdir=infra/cloudflare fmt -check
+terraform -chdir=infra/cloudflare validate
+terraform -chdir=infra/cloudflare test
+```
+
+例の値を実環境の値に変更し、初回は `publish_domain = false` を維持します。テストはモックで実行されます。Terraform の state は既定でローカルです。管理者メール等を含むため、アクセスを制限して暗号化・バックアップし、共有時はロック可能な保護された backend を先に設定します。使い捨て環境だけに state を置かないでください。plan、state、tfvars、出力は Git や CI ログに残さないでください。
+
+**2. D1 と Access の作成**
+
+対象アカウントの D1、Access アプリとポリシー、Workers Custom Domain の管理に必要な権限を持つ Terraform 用トークンを環境変数 `CLOUDFLARE_API_TOKEN` に安全に注入します。対象ゾーンとアカウントを限定します。
+
+```sh
+terraform -chdir=infra/cloudflare plan -out=initial.tfplan
+terraform -chdir=infra/cloudflare apply initial.tfplan
+```
+
+apply の前に追加が D1 と Access の2件だけであることを確認します。D1 と Access は削除防止を有効にしています。Access がホスト全体を保護し、本人だけを許可することを Cloudflare 側でも確認してください。
+
+**3. Worker の配置**
+
+GitHub の Environment `production` を main のみ許可する設定で作り、承認者を設定します。次の Environment secrets を登録します。
+
+- `CLOUDFLARE_API_TOKEN` は対象アカウントの Workers Scripts と D1 の編集用です。Terraform 用とは分けます。
+- `CLOUDFLARE_DEPLOYMENT_JSON` は Terraform の出力です。GitHub CLI で端末に表示せず渡せます。
+- `GOOGLE_SECRETS_JSON` は [管理画面の設定](admin-setup.md) の `GOOGLE_CLOUD_PROJECT`、`GOOGLE_SERVICE_ACCOUNT_EMAIL`、`GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY` をキーとする JSON オブジェクトです。PKCS#8 PEM の改行は JSON 内で `\n` と表現します。鍵は Terraform に渡しません。
+
+```sh
+set -o pipefail
+terraform -chdir=infra/cloudflare output -raw deployment | gh secret set CLOUDFLARE_DEPLOYMENT_JSON --env production
+```
+
+マージ後、GitHub Actions の「Deploy Cloudflare Worker」を main から手動実行します。push だけでは実行されません。テスト、型チェック、ビルド、配置設定の検査後に、リモート D1 へのマイグレーションと Workers Secrets を含むデプロイを実行します。実行前に変更 SQL を確認し、更新時は D1 の復元方法も確認します。Worker のロールバックで DB は元に戻りません。途中失敗時は適用済みのマイグレーションと Worker のバージョンを確認してください。
+
+**4. ホスト接続と確認**
+
+Worker が作成され、workers.dev とプレビュー URL が無効で、別ルートがないことを確認します。[ログ保護の手順](admin-setup.md) に沿って Access・プロキシ等に登録用 URL の query が保存されないことも確認します。準備が整ったら tfvars を `publish_domain = true` に変えます。
+
+```sh
+terraform -chdir=infra/cloudflare plan -out=publish.tfplan
+terraform -chdir=infra/cloudflare apply publish.tfplan
+```
+
+apply 前に Custom Domain の追加だけであることを確認します。未認証で /admin と /api/enterprises にアクセスできないこと、本人でログイン後に管理画面と読み取り専用の Enterprise 一覧が開くことを確認します。登録とポリシー変更は別操作です。
+
+通常のコード更新は Actions の手動実行だけで行えます。Terraform の出力変更時は Environment secret を更新して再配置します。ホスト変更や Access の入れ替え時は先に `publish_domain = false` で接続を解除し、保護を確認してから再接続します。緊急時も同様に Custom Domain だけを外し、D1 と Access を維持します。
