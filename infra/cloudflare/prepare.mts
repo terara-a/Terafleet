@@ -5,11 +5,11 @@ async function prepare() {
   const config = JSON.parse(readFileSync('wrangler.jsonc', 'utf8'));
   const input = JSON.parse(process.env.CLOUDFLARE_DEPLOYMENT_JSON!);
   const oidc = JSON.parse(process.env.OIDC_SECRETS_JSON!);
-  const google = JSON.parse(process.env.GOOGLE_SECRETS_JSON!);
+  const enabled = process.env.ANDROID_MANAGEMENT_ENABLED === 'true';
+  const google = enabled ? JSON.parse(process.env.GOOGLE_SECRETS_JSON!) : {};
   const [db] = config.d1_databases;
-  if (![input.account_id, input.database_id, input.hostname, oidc.OIDC_CLIENT_ID, oidc.OIDC_CLIENT_SECRET,
-    google.GOOGLE_CLOUD_PROJECT, google.GOOGLE_SERVICE_ACCOUNT_EMAIL,
-    google.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY].every(v => typeof v === "string" && v.trim())) throw new Error();
+  if (![input.account_id, input.database_id, input.hostname, oidc.OIDC_CLIENT_ID, oidc.OIDC_CLIENT_SECRET]
+    .every(v => typeof v === 'string' && v.trim())) throw new Error();
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(oidc.OIDC_CLIENT_ID) || oidc.OIDC_CLIENT_ID.startsWith('dcr_') ||
       typeof oidc.OIDC_ADMIN_SUB !== 'string' || oidc.OIDC_ADMIN_SUB.trim() !== oidc.OIDC_ADMIN_SUB) throw new Error();
   if (config.workers_dev !== false || config.preview_urls !== false ||
@@ -19,11 +19,14 @@ async function prepare() {
       !/^[a-f0-9]{32}$/.test(input.account_id) ||
       !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(input.database_id) ||
       input.database_id === db.database_id ||
-      !/^([a-z0-9-]+\.)+[a-z]{2,63}$/.test(input.hostname) ||
+      !/^([a-z0-9-]+\.)+[a-z]{2,63}$/.test(input.hostname)) throw new Error();
+  if (enabled && (
+      ![google.GOOGLE_CLOUD_PROJECT, google.GOOGLE_SERVICE_ACCOUNT_EMAIL,
+        google.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY].every(v => typeof v === 'string' && v.trim()) ||
       !/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(google.GOOGLE_CLOUD_PROJECT) ||
       !/^[^\s@]+@[^\s@]+$/.test(google.GOOGLE_SERVICE_ACCOUNT_EMAIL) ||
       !google.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY.startsWith('-----BEGIN PRIVATE KEY-----') ||
-      createPrivateKey(google.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY).asymmetricKeyType !== 'rsa') {
+      createPrivateKey(google.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY).asymmetricKeyType !== 'rsa')) {
     throw new Error();
   }
   // 旧形式の独自ドメイン用出力には workers_dev がない。
@@ -50,6 +53,7 @@ async function prepare() {
     }
   }
   config.account_id = input.account_id;
+  config.vars = { ...config.vars, ANDROID_MANAGEMENT_ENABLED: String(enabled) };
   db.database_id = input.database_id;
   const secrets = {
     ADMIN_ORIGIN: 'https://' + input.hostname,

@@ -4,7 +4,7 @@
 
 ## 前提
 
-管理機能には HTTPS の管理用オリジン、Teraland OIDC、D1、Google Cloud の設定が必要です。実値・秘密鍵・実端末情報を Git に保存しないでください。現時点では通信をモックした検証のみで、実際の Enterprise 作成・ポリシー変更は未検証です。
+ログイン検証には HTTPS の管理用オリジン、Teraland OIDC、D1 を使います。Google Cloud の設定は Android Management API を有効にする場合のみ必要です。実値・秘密鍵・実端末情報を Git に保存しないでください。現時点では通信をモックした検証のみで、実際の Enterprise 作成・ポリシー変更は未検証です。
 
 | 名前 | 用途 |
 | --- | --- |
@@ -12,6 +12,7 @@
 | `OIDC_CLIENT_ID` | Teraland の静的クライアント ID |
 | `OIDC_CLIENT_SECRET` | 登録直後に表示されるシークレット |
 | `OIDC_ADMIN_SUB` | Teraland が発行する本人の sub。空文字では管理操作不可 |
+| `ANDROID_MANAGEMENT_ENABLED` | 初期値は無効。文字列 `true` の場合だけ以下の Google 設定が必須 |
 | `GOOGLE_CLOUD_PROJECT` | Android Management API を有効化したプロジェクト ID |
 | `GOOGLE_SERVICE_ACCOUNT_EMAIL` | 対象プロジェクトの API 権限を持つサービスアカウント |
 | `GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY` | Workers Secrets で管理する PKCS#8 PEM 秘密鍵。実際の改行を含む形式 |
@@ -41,6 +42,8 @@
 ログイン開始とコールバックは外部から到達できます。公開時にはログイン試行のレート制限を検討し、認可コードや Enterprise 登録トークンを含む URL の記録を無効化してください。Teraland も PoC 段階のため、実機登録前に両サービスの認証を検証してください。
 
 ## 管理画面と登録フロー
+
+Google 連携は既定で無効です。本人認証後はログイン状態とログアウトボタンを表示し、Enterprise 一覧・登録・コールバック・ポリシー操作には 403 を返します。連携の有効化は [開発ガイド](development.md) を参照してください。
 
 | メソッド・パス | 用途 |
 | --- | --- |

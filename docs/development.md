@@ -73,7 +73,7 @@ const page = await client.listEnterprises();
 
 ### Terraform と GitHub Actions による初回配置
 
-PoC には無料の `workers.dev` を使えます。独自ドメインとゾーン ID は不要です。Terraform で専用 D1を作成し、Wrangler で Worker と D1 マイグレーションを配置します。Google Cloud、[Teraland の静的クライアント](admin-setup.md)を先に準備します。同名の Worker・D1 や既存のホスト設定がある場合は、既存環境への影響を確認してください。
+PoC には無料の `workers.dev` を使えます。独自ドメインとゾーン ID は不要です。Terraform で専用 D1 を作成し、Wrangler で Worker と D1 マイグレーションを配置します。[Teraland の静的クライアント](admin-setup.md)を先に準備します。同名の Worker・D1 や既存のホスト設定がある場合は、既存環境への影響を確認してください。
 
 次のどちらかを選びます。
 
@@ -107,12 +107,11 @@ terraform -chdir=infra/cloudflare apply initial.tfplan
 
 **3. Worker の配置**
 
-GitHub の Environment `production` を main のみ許可する設定で作り、承認者を設定します。次の Environment secrets を登録します。
+GitHub の Environment `production` を main のみ許可する設定で作り、承認者を設定します。ログイン検証では次の3つの Environment secrets を登録します。Google の認証情報は不要です。
 
 - `CLOUDFLARE_API_TOKEN` は対象アカウントの Workers Scripts と D1 の編集用です。Terraform 用とは分けます。workers.dev 公開時はアカウントのサブドメイン取得（GET /accounts/{account_id}/workers/subdomain）にも使います。登録値と管理ホストが一致しなければマイグレーション前に停止します。
 - `CLOUDFLARE_DEPLOYMENT_JSON` は Terraform の出力です。GitHub CLI で端末に表示せず渡せます。
 - `OIDC_SECRETS_JSON` は `OIDC_CLIENT_ID`、`OIDC_CLIENT_SECRET`、`OIDC_ADMIN_SUB` を含む JSON オブジェクトです。[本人の sub の確認方法](admin-setup.md) を参照してください。
-- `GOOGLE_SECRETS_JSON` は [管理画面の設定](admin-setup.md) の `GOOGLE_CLOUD_PROJECT`、`GOOGLE_SERVICE_ACCOUNT_EMAIL`、`GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY` をキーとする JSON オブジェクトです。PKCS#8 PEM の改行は JSON 内で `\n` と表現します。鍵は Terraform に渡しません。
 
 ```sh
 set -o pipefail
@@ -135,7 +134,7 @@ terraform -chdir=infra/cloudflare apply publish.tfplan
 - **workers.dev** は公開フラグを含む deployment 出力だけが変わります。apply 後、手順3の gh コマンドで `CLOUDFLARE_DEPLOYMENT_JSON` を更新し、Actions を再実行します。Wrangler がこの時点で workers.dev を有効化します。プレビュー URL は無効のままです。
 - **独自ドメイン** は Custom Domain の追加だけです。apply でホストが接続されます。
 
-未認証で /admin がログインリンク付きの 401、/api/enterprises が 401 を返すことを確認します。[本人の sub 設定](admin-setup.md) 後にログインして、管理画面と読み取り専用の Enterprise 一覧を確認します。登録とポリシー変更は別操作です。
+未認証で /admin がログインリンク付きの 401、/api/enterprises が 401 を返すことを確認します。[本人の sub 設定](admin-setup.md) 後にログインして、管理画面で Google 連携が無効と表示されること、/api/enterprises が 403、ログアウト後は 401 に戻ることを確認します。
 
 通常のコード更新は Actions の手動実行だけで行えます。Terraform の出力変更時は Environment secret を更新して再配置します。
 
@@ -144,3 +143,12 @@ terraform -chdir=infra/cloudflare apply publish.tfplan
 - workers.dev の緊急停止時は Cloudflare の Worker の Settings → Domains & Routes で workers.dev を無効化し、再配置を止めます。`publish_domain = false` に戻して plan と apply を行い、手順3の secret 更新と再配置まで完了します。古い secret のまま再配置すると再公開されます。
 - 独自ドメインは `publish_domain = false` で Custom Domain だけが削除されることを確認して apply します。
 - ホストや方式の変更時は、まず旧ホストの公開を停止して到達できないことを確認します。D1 を維持し、非公開のまま新ホスト用の OIDC クライアント を準備し、手順3からやり直します。
+
+### Google 連携の有効化と停止
+
+[Google の利用条件](https://developers.google.com/android/management/permissible-usage) と許可された用途を確認してください。個人用 PoC では例外の確認が取れるまで無効のままにします。端末登録には別途、初期登録枠が必要です。
+
+1. 利用が認められた場合は GitHub の production に `GOOGLE_SECRETS_JSON` を追加します。[管理画面の設定](admin-setup.md) の `GOOGLE_CLOUD_PROJECT`、`GOOGLE_SERVICE_ACCOUNT_EMAIL`、`GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY` を含む JSON オブジェクトです。PKCS#8 PEM の改行は JSON 内で `\n` と表現します。
+2. production の Environment variable `ANDROID_MANAGEMENT_ENABLED` を小文字の `true` にして手動で再配置します。認証情報に不足があればリモート D1 の変更前に停止します。ローカルでの有効化も同じ変数を使います。
+3. 最初に読み取り専用の Enterprise 一覧を確認します。登録やポリシー変更は対象と影響を確認してから実施します。
+4. 停止するときは変数を `false` にして再配置します。以前の Workers Secrets は自動削除されません。不要になった鍵は別途失効させてください。既存の登録状態とポリシーは保持されます。
