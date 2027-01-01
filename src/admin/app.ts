@@ -15,6 +15,32 @@ function downloadPanel(env: AdminEnv): string {
     <p><a class="primary" href="${apkPath}" download>署名済み APK をダウンロード</a></p></section>`;
 }
 
+const timestamp = new Intl.DateTimeFormat('ja-JP', {
+  timeZone: 'Asia/Tokyo', dateStyle: 'short', timeStyle: 'medium',
+});
+const capture = (blocked: number) => blocked ? '禁止' : '許可';
+
+function syncSummary(last: number | null, now: number) {
+  if (last === null) return '初回報告待ち';
+  return now - last >= 45 * 60_000 ? '報告が45分以上ありません' : '最近の報告あり';
+}
+
+const events = {
+  code: '登録コード発行', enroll: '端末登録', policy: '設定変更',
+  ok: '適用成功', failed: '適用失敗', revoke: '通信認証失効',
+};
+type Entry = { occurred_at: number; event: keyof typeof events; version: number | null; blocked: number | null };
+
+async function historyPanel(db: D1Database, sub: string) {
+  const { results } = await db.prepare(
+    'SELECT occurred_at,event,version,blocked FROM dpc_history WHERE admin_sub=? ORDER BY id DESC LIMIT 20'
+  ).bind(sub).all<Entry>();
+  return `<section><h3>操作履歴 ・ 最新20件（日本時間）</h3>
+    ${results.map(row => `<p>${timestamp.format(row.occurred_at)}　${events[row.event]}
+      ${row.blocked === null ? '' : 'v' + row.version + ' ・ スクリーンショット' + capture(row.blocked)}</p>`).join('') || '<p>履歴はありません。</p>'}
+    </section>`;
+}
+
 interface Dependencies {
   authorize?: (request: Request, env: AdminEnv) => Promise<AdminIdentity>;
   now?: () => number;
@@ -148,18 +174,20 @@ export function createAdminApp(deps: Dependencies = {}) {
       if (request.method === 'GET' && url.pathname === '/admin') {
         const profile = await db.prepare('SELECT * FROM dpc_profile WHERE admin_sub = ?').bind(sub)
           .first<{ device_hash: string | null; expires_at: number; blocked: number; version: number;
-            result: string | null; reported_at: number | null }>();
+            result: string | null; last_sync_at: number | null }>();
         const revoke = '<form method="post" action="/admin/revoke"><button class="secondary">通信認証を失効</button></form>';
         const pending = profile && profile.expires_at > now();
         // no-referrer では同一オリジンへのフォーム POST でも Origin が null になる。
         return page(`<h2>仕事用プロファイル</h2><p>Terafleet 独自 DPC ・ 1 件まで</p>${profile?.device_hash
           ? `<section><h3>登録済み ・ 設定 v${profile.version}</h3>
-            <p>画面キャプチャの制限：${profile.blocked ? '有効' : '無効'}</p>
-            <p>端末からの報告：${profile.result === 'ok' ? '適用済み' : profile.result === 'failed' ? '適用失敗' : '未報告'}
-            ${profile.reported_at ? new Date(profile.reported_at).toISOString() : ''}</p></section>
+            <p>スクリーンショット：<strong>${capture(profile.blocked)}</strong></p>
+            <p>最新版：${profile.result === 'ok' ? '適用済み' : profile.result === 'failed' ? '適用失敗' : '反映待ち（未報告）'}</p>
+            <p>同期状態：${syncSummary(profile.last_sync_at, now())}</p>
+            <p>最終同期（報告受信・日本時間）：${profile.last_sync_at === null ? 'なし' : timestamp.format(profile.last_sync_at)}</p></section>
             <form method="post" action="/admin/policy"><input type="hidden" name="version" value="${profile.version}">
-            <button>制限を${profile.blocked ? '解除' : '有効にする'}</button></form>
-            <p>仕事用アプリで同期すると反映されます。失効後も端末の設定は残ります。先に制限を解除して同期してください。</p>${revoke}${downloadPanel(env)}`
+            <button>スクリーンショットを${capture(1 - profile.blocked)}する</button></form>
+            <p>仕事用のみが対象です。更新版では約15分ごとに同期します。遅れる場合は仕事用アプリで「今すぐ同期」を押してください。</p>
+            <p>失効後も端末の設定は残ります。先に「許可」に変更し、適用済みを確認してください。</p>${revoke}${downloadPanel(env)}`
           : `<h3>1. 個人用の領域にインストール</h3>
             <p>バックアップを確認し、仕事用プロファイルや他の管理がある端末では中止してください。</p>
             ${downloadPanel(env)}
@@ -170,7 +198,7 @@ export function createAdminApp(deps: Dependencies = {}) {
             <p>かばんマーク付きの Terafleet で接続先を確認し、この画面に戻ってコードを発行します。</p>
             ${pending ? '<p>登録待ちです。再発行すると前のコードは無効になります。</p>' + revoke : ''}
             <form method="post" action="/admin/code"><button>登録コードを発行</button></form>`}
-          <p><a href="/admin">状態を更新</a></p>${logoutForm}`, 'same-origin');
+          <p><a href="/admin">状態を更新</a></p>${await historyPanel(db, sub)}${logoutForm}`, 'same-origin');
       }
 
       if (request.method === 'POST' && url.pathname === '/admin/code') {
@@ -180,7 +208,7 @@ export function createAdminApp(deps: Dependencies = {}) {
           WHERE device_hash IS NULL`).bind(sub, await hash(code), now() + 600_000).run();
         if (!issued.meta.changes) return message('登録済みです。', 409);
         return page(`<h2>登録コード</h2><code>${code}</code><p>10 分間、1 回限り有効です。共有・保存しないでください。</p>
-          <p>かばんマーク付きの Terafleet にコードを入力して「登録・同期」を押し、管理画面で「登録済み」と「適用済み」を確認してください。次回からはコード欄を空にして同期します。</p><a href="/admin">管理画面へ戻る</a>`);
+          <p>かばんマーク付きの Terafleet にコードを入力して「登録・同期」を押し、管理画面で「登録済み」と「適用済み」を確認してください。次回からは自動同期または「今すぐ同期」を使えます。</p><a href="/admin">管理画面へ戻る</a>`);
       }
       if (request.method === 'POST' && url.pathname === '/admin/policy') {
         const version = (await readForm(request))?.get('version');
