@@ -1,0 +1,25 @@
+name: iOS simulator build
+on:
+  pull_request:
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  simulator:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: brew install xcodegen
+      - working-directory: ios
+        run: |
+          cp Local.example.xcconfig Local.xcconfig
+          xcodegen generate
+          xcodebuild -project Terafleet.xcodeproj -scheme Terafleet \
+            -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build

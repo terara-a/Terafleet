@@ -1,3 +1,4 @@
+import { iosPanel, mobileconfig, profilePath } from './ios.ts';
 import { authorize, clearLogin, finishLogin, issueSession, logout, startLogin, type LoginStage, type AdminIdentity, type AuthEnv } from './oidc.ts';
 export type AdminEnv = AuthEnv & {
   ASSETS?: Fetcher;
@@ -125,7 +126,7 @@ export function createAdminApp(deps: Dependencies = {}) {
       const expectedOrigin = origin(env);
       const url = new URL(request.url);
       if (url.origin !== expectedOrigin) return message('Not found', 404);
-      if (url.pathname.startsWith('/dpc/')) return await device(request, env, url.pathname, now);
+      if (url.pathname.startsWith('/dpc/') || url.pathname.startsWith('/ios/')) return await device(request, env, url.pathname, now);
       if (request.method !== 'GET' && request.method !== 'POST') return message('Method not allowed', 405);
       if (request.method === 'POST' && (request.headers.get('Origin') !== expectedOrigin
         || request.headers.get('Sec-Fetch-Site') === 'cross-site')) return message('Forbidden', 403);
@@ -178,7 +179,7 @@ export function createAdminApp(deps: Dependencies = {}) {
         const revoke = '<form method="post" action="/admin/revoke"><button class="secondary">通信認証を失効</button></form>';
         const pending = profile && profile.expires_at > now();
         // no-referrer では同一オリジンへのフォーム POST でも Origin が null になる。
-        return page(`<h2>仕事用プロファイル</h2><p>Terafleet 独自 DPC ・ 1 件まで</p>${profile?.device_hash
+        return page(`<a href="/admin/ios">iOS 検証へ</a><h2>仕事用プロファイル</h2><p>Terafleet 独自 DPC ・ 1 件まで</p>${profile?.device_hash
           ? `<section><h3>登録済み ・ 設定 v${profile.version}</h3>
             <p>スクリーンショット：<strong>${capture(profile.blocked)}</strong></p>
             <p>最新版：${profile.result === 'ok' ? '適用済み' : profile.result === 'failed' ? '適用失敗' : '反映待ち（未報告）'}</p>
@@ -201,27 +202,44 @@ export function createAdminApp(deps: Dependencies = {}) {
           <p><a href="/admin">状態を更新</a></p>${await historyPanel(db, sub)}${logoutForm}`, 'same-origin');
       }
 
-      if (request.method === 'POST' && url.pathname === '/admin/code') {
+      if (url.pathname === profilePath) {
+        if (request.method !== 'GET') return message('Method not allowed', 405);
+        const h = headers();
+        h.set('Content-Type', 'application/x-apple-aspen-config');
+        h.set('Content-Disposition', 'attachment; filename="capture.mobileconfig"');
+        return new Response(mobileconfig, { headers: h });
+      }
+      if (request.method === 'GET' && url.pathname === '/admin/ios') {
+        return page(await iosPanel(db, sub, now(), timestamp) + logoutForm, 'same-origin');
+      }
+
+      // Only fixed SQL identifiers selected by the platform, never request values.
+      const ios = url.pathname.startsWith('/admin/ios/');
+      const base = ios ? '/admin/ios' : '/admin';
+      const table = ios ? 'ios_profile' : 'dpc_profile';
+      const field = ios ? 'mask' : 'blocked';
+      if (request.method === 'POST' && url.pathname === base + '/code') {
         const code = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
-        const issued = await db.prepare(`INSERT INTO dpc_profile(admin_sub,code_hash,expires_at) VALUES(?,?,?)
+        const issued = await db.prepare(`INSERT INTO ${table}(admin_sub,code_hash,expires_at) VALUES(?,?,?)
           ON CONFLICT(admin_sub) DO UPDATE SET code_hash=excluded.code_hash, expires_at=excluded.expires_at
           WHERE device_hash IS NULL`).bind(sub, await hash(code), now() + 600_000).run();
         if (!issued.meta.changes) return message('登録済みです。', 409);
+        if (ios) return page(`<h2>iOS 登録コード</h2><code>${code}</code><p>10 分間、1 回限り有効です。共有・保存せず、開発版に入力してください。</p><a href="/admin/ios">iOS 管理へ戻る</a>`);
         return page(`<h2>登録コード</h2><code>${code}</code><p>10 分間、1 回限り有効です。共有・保存しないでください。</p>
           <p>かばんマーク付きの Terafleet にコードを入力して「登録・同期」を押し、管理画面で「登録済み」と「適用済み」を確認してください。次回からは自動同期または「今すぐ同期」を使えます。</p><a href="/admin">管理画面へ戻る</a>`);
       }
-      if (request.method === 'POST' && url.pathname === '/admin/policy') {
+      if (request.method === 'POST' && url.pathname === base + '/policy') {
         const version = (await readForm(request))?.get('version');
         if (!version || !/^[1-9]\d{0,8}$/.test(version)) return message('Invalid version', 400);
-        const changed = await db.prepare(`UPDATE dpc_profile SET version=version+1, blocked=1-blocked,
+        const changed = await db.prepare(`UPDATE ${table} SET version=version+1, ${field}=1-${field},
           result=NULL, reported_at=NULL WHERE admin_sub=? AND device_hash IS NOT NULL AND version=?`)
           .bind(sub, Number(version)).run();
         if (!changed.meta.changes) return message('管理画面を更新してください。', 409);
-        return redirect('/admin');
+        return redirect(base);
       }
-      if (request.method === 'POST' && url.pathname === '/admin/revoke') {
-        await db.prepare('DELETE FROM dpc_profile WHERE admin_sub=?').bind(sub).run();
-        return redirect('/admin');
+      if (request.method === 'POST' && url.pathname === base + '/revoke') {
+        await db.prepare(`DELETE FROM ${table} WHERE admin_sub=?`).bind(sub).run();
+        return redirect(base);
       }
       return message('Not found', 404);
     } catch {
@@ -240,23 +258,27 @@ async function device(request: Request, env: AdminEnv, path: string, now: () => 
   const sub = env.OIDC_ADMIN_SUB;
   const form = await readForm(request);
   if (!form) return message('Invalid form', 400);
-  if (path === '/dpc/enroll') {
+  const ios = path.startsWith('/ios/');
+  const base = ios ? '/ios' : '/dpc';
+  const table = ios ? 'ios_profile' : 'dpc_profile';
+  const field = ios ? 'mask' : 'blocked';
+  if (path === base + '/enroll') {
     const code = form.get('code');
     if (!code || !/^[a-f0-9]{32}$/.test(code)) return message('Invalid code', 400);
-    const claimed = await db.prepare(`UPDATE dpc_profile SET code_hash=NULL, expires_at=NULL, device_hash=?
+    const claimed = await db.prepare(`UPDATE ${table} SET code_hash=NULL, expires_at=NULL, device_hash=?
       WHERE admin_sub=? AND code_hash=? AND expires_at>?`).bind(digest, sub, await hash(code), now()).run();
     return claimed.meta.changes ? message('ok') : message('Unauthorized', 401);
   }
-  if (path === '/dpc/policy') {
-    const policy = await db.prepare('SELECT version,blocked FROM dpc_profile WHERE admin_sub=? AND device_hash=?')
+  if (path === base + '/policy') {
+    const policy = await db.prepare(`SELECT version,${field} FROM ${table} WHERE admin_sub=? AND device_hash=?`)
       .bind(sub, digest).first();
     return policy ? Response.json(policy, { headers: headers() }) : message('Unauthorized', 401);
   }
-  if (path === '/dpc/report') {
+  if (path === base + '/report') {
     const version = form.get('version');
     const result = form.get('result');
     if (!version || !/^[1-9]\d{0,8}$/.test(version) || (result !== 'ok' && result !== 'failed')) return message('Invalid report', 400);
-    const updated = await db.prepare(`UPDATE dpc_profile SET result=?,reported_at=?
+    const updated = await db.prepare(`UPDATE ${table} SET result=?,reported_at=?
       WHERE admin_sub=? AND device_hash=? AND version=?`).bind(result, now(), sub, digest, Number(version)).run();
     return updated.meta.changes ? message('ok') : message('Invalid credential or stale version', 409);
   }
