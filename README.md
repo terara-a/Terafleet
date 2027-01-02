@@ -8,6 +8,7 @@ iOS では構成プロファイルによる端末全体の撮影禁止と、Swif
 
 ## ドキュメント
 
+- [Android・iOS の BYOD PoC でできること、制約と検証結果](docs/byod-platform-comparison.md)
 - [開発ガイド：ローカル環境の起動・検証、APK 作成、Cloudflare への配置](docs/development.md)
 - [BYOD 仕事用プロファイル PoC の計画](docs/byod-poc-plan.md)
 - [管理画面の設定と DPC 登録](docs/admin-setup.md)
