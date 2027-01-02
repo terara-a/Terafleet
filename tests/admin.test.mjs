@@ -10,6 +10,7 @@ function fixture(t) {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(readFileSync(new URL('../migrations/0003_dpc.sql', import.meta.url), 'utf8'));
   sqlite.exec(readFileSync(new URL('../migrations/0004_sync.sql', import.meta.url), 'utf8'));
+  sqlite.exec(readFileSync(new URL('../migrations/0005_ios.sql', import.meta.url), 'utf8'));
   t.after(() => sqlite.close());
   const db = { prepare(sql) {
     let args = [];
@@ -171,4 +172,61 @@ test('sync freshness survives policy changes and history records transitions onl
   for (let i = 0; i < 55; i++) await issue();
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM dpc_history WHERE admin_sub='other'").get().n, 50);
   assert.equal((await page()).match(/登録コード発行/g).length, 20);
+});
+
+test('iOS profile is admin-only, removable and limited to the capture restriction', async t => {
+  const { env, send } = fixture(t);
+  const path = '/admin/ios/capture.mobileconfig';
+  for (const route of ['/admin/ios', path]) {
+    assert.equal((await worker.fetch(new Request(env.ADMIN_ORIGIN + route), env)).status, 401);
+  }
+  assert.match(await (await send('/admin')).text(), /href="\/admin\/ios"/);
+  const panel = await send('/admin/ios');
+  assert.equal(panel.headers.get('referrer-policy'), 'same-origin');
+  assert.match(await panel.text(), /個人アプリ.*自動確認できません.*capture.mobileconfig/s);
+  assert.equal((await send(path, {})).status, 405);
+  const response = await send(path);
+  assert.equal(response.headers.get('content-type'), 'application/x-apple-aspen-config');
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  const xml = await response.text();
+  assert.match(xml, /<key>PayloadRemovalDisallowed<\/key><false\/>/);
+  assert.match(xml, /<key>allowScreenShot<\/key><false\/>/);
+  assert.deepEqual([...xml.matchAll(/<key>PayloadType<\/key><string>([^<]+)/g)].map(m => m[1]),
+    ['Configuration', 'com.apple.applicationaccess']);
+});
+
+test('iOS enrollment, mask reports and revocation stay independent from Android', async t => {
+  const { env, send, issue, device, expire, sqlite } = fixture(t);
+  const issueIOS = async () => (await (await send('/admin/ios/code', {})).text()).match(/<code>(\w{32})<\/code>/)[1];
+  const ios = (route, body = {}) => send('/ios/' + route, body, { Authorization: 'Bearer ' + 'b'.repeat(64) });
+  assert.equal((await worker.fetch(new Request(env.ADMIN_ORIGIN + '/ios/policy', { method: 'POST' }), env)).status, 401);
+  assert.equal((await send('/admin/ios/code', {}, { Origin: 'https://other.example.test' })).status, 403);
+  assert.equal((await send('/ios/policy', {})).status, 401);
+  const expired = await issueIOS();
+  expire();
+  assert.equal((await ios('enroll', { code: expired })).status, 401);
+  const code = await issueIOS();
+  const android = await issue();
+  assert.equal((await device('enroll', { code })).status, 401);
+  assert.equal((await ios('enroll', { code: android })).status, 401);
+  assert.equal((await device('enroll', { code: android })).status, 200);
+  assert.equal((await ios('enroll', { code })).status, 200);
+  assert.equal((await ios('enroll', { code })).status, 401);
+  assert.equal((await send('/admin/ios/code', {})).status, 409);
+  assert.equal((await device('policy', {}, 'b'.repeat(64))).status, 401);
+  assert.equal((await send('/ios/policy', {}, { Authorization: 'Bearer ' + 'a'.repeat(64) })).status, 401);
+  assert.deepEqual(await (await ios('policy')).json(), { version: 1, mask: 0 });
+  assert.equal((await ios('report', { version: 1, result: 'ok' })).status, 200);
+  assert.match(await (await send('/admin/ios')).text(), /アプリ設定：適用済み/);
+  const changed = await send('/admin/ios/policy', { version: 1 });
+  assert.equal(changed.headers.get('location'), '/admin/ios');
+  assert.equal((await ios('report', { version: 1, result: 'ok' })).status, 409);
+  assert.match(await (await send('/admin/ios')).text(), /アプリ設定：未報告/);
+  assert.deepEqual(await (await ios('policy')).json(), { version: 2, mask: 1 });
+  assert.equal((await ios('report', { version: 2, result: 'failed' })).status, 200);
+  assert.match(await (await send('/admin/ios')).text(), /アプリ設定：適用失敗/);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM dpc_history').get().n, 2);
+  assert.equal((await send('/admin/ios/revoke', {})).status, 303);
+  assert.equal((await ios('policy')).status, 401);
+  assert.deepEqual(await (await device('policy')).json(), { version: 1, blocked: 0 });
 });
